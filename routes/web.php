@@ -71,8 +71,10 @@ Route::post(
 Route::post('/api/open-external', function (\Illuminate\Http\Request $request) {
     $url = $request->input('url');
 
-    // Validate URL
-    if (! filter_var($url, FILTER_VALIDATE_URL)) {
+    // Only allow web URLs: file://, custom app schemes, etc. could launch local files or apps
+    $scheme = is_string($url) ? strtolower((string) parse_url($url, PHP_URL_SCHEME)) : '';
+
+    if (! filter_var($url, FILTER_VALIDATE_URL) || ! in_array($scheme, ['http', 'https'], true)) {
         return response()->json(['error' => 'Invalid URL'], 400);
     }
 

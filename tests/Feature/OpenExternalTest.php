@@ -89,6 +89,47 @@ class OpenExternalTest extends TestCase
         }
     }
 
+    public function test_rejects_non_web_schemes(): void
+    {
+        Shell::shouldReceive('openExternal')->never();
+
+        $nonWebUrls = [
+            'file:///etc/passwd',
+            'file:///Applications/Calculator.app',
+            'x-apple.systempreferences:com.apple.preference.security',
+            'ftp://example.com/file.txt',
+            'vscode://file/etc/hosts',
+            'smb://attacker.example.com/share',
+        ];
+
+        foreach ($nonWebUrls as $url) {
+            $response = $this->postJson('/api/open-external', [
+                'url' => $url,
+            ]);
+
+            $response->assertStatus(400)
+                ->assertJson([
+                    'error' => 'Invalid URL',
+                ]);
+        }
+    }
+
+    public function test_accepts_uppercase_web_scheme(): void
+    {
+        Shell::shouldReceive('openExternal')
+            ->once()
+            ->with('HTTPS://example.com');
+
+        $response = $this->postJson('/api/open-external', [
+            'url' => 'HTTPS://example.com',
+        ]);
+
+        $response->assertStatus(200)
+            ->assertJson([
+                'success' => true,
+            ]);
+    }
+
     public function test_requires_url_parameter(): void
     {
         $response = $this->postJson('/api/open-external', []);
