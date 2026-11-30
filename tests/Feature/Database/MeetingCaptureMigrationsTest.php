@@ -41,7 +41,8 @@ test('meeting capture persistence tables, columns, and named unique indexes exis
         ]))->toBeTrue()
         ->and(Schema::hasColumns('conversation_transcripts', [
             'meeting_capture_session_id', 'meeting_participant_id', 'provider', 'provider_item_id',
-            'started_offset_ms', 'ended_offset_ms',
+            'started_offset_ms', 'ended_offset_ms', 'analysis_state', 'analysis_group_id',
+            'analysis_skip_reason',
         ]))->toBeTrue()
         ->and(Schema::hasColumn('conversation_insights', 'semantic_key'))->toBeTrue()
         ->and(Schema::hasIndex(
@@ -236,6 +237,9 @@ test('meeting capture migrations apply to the nativephp SQLite connection', func
             'evidence_snapshot',
         ))->toBeTrue()
         ->and(Schema::connection('nativephp')->hasColumn('provider_events', 'provider_utterance_key'))->toBeTrue()
+        ->and(Schema::connection('nativephp')->hasColumns('conversation_transcripts', [
+            'analysis_state', 'analysis_group_id', 'analysis_skip_reason',
+        ]))->toBeTrue()
         ->and(Schema::connection('nativephp')->hasIndex(
             'provider_events',
             'provider_events_capture_type_utterance_index',

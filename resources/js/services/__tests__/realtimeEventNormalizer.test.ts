@@ -131,6 +131,16 @@ describe('normalizeRealtimeEvents', () => {
                 serverLabel: 'crm',
                 itemId: 'mcp-list-1',
             },
+            expect.objectContaining({
+                type: 'mcp.lifecycle',
+                event: expect.objectContaining({
+                    id: 'mcp-list-1',
+                    eventType: 'mcp.tools.ready',
+                    status: 'ready',
+                    source: 'realtime',
+                    serverLabel: 'crm',
+                }),
+            }),
         ]);
 
         expect(
@@ -148,6 +158,15 @@ describe('normalizeRealtimeEvents', () => {
                 serverLabel: 'crm',
                 itemId: 'mcp-list-1',
             },
+            expect.objectContaining({
+                type: 'mcp.lifecycle',
+                event: expect.objectContaining({
+                    id: 'mcp-list-1',
+                    eventType: 'mcp.tools.failed',
+                    status: 'failed',
+                    error: 'unavailable',
+                }),
+            }),
         ]);
     });
 
@@ -167,6 +186,58 @@ describe('normalizeRealtimeEvents', () => {
 
         expect(lifecycle).toMatchObject({ type: 'mcp.status', itemId: 'mcp-list-1' });
         expect(completedItem).toMatchObject({ type: 'mcp.status', itemId: 'mcp-list-1' });
+    });
+
+    it('normalizes completed MCP calls with identity arguments output and errors', () => {
+        const [completed] = normalizeRealtimeEvents({
+            type: 'response.output_item.done',
+            response_id: 'response-1',
+            item: {
+                id: 'mcp-item-1',
+                type: 'mcp_call',
+                server_label: 'savvy_intelligence',
+                name: 'search_knowledge',
+                call_id: 'call-1',
+                arguments: '{"query":"pricing"}',
+                output: '{"answer":"Enterprise pricing is annual."}',
+                error: null,
+            },
+        });
+        const [failed] = normalizeRealtimeEvents({
+            type: 'response.output_item.done',
+            response_id: 'response-2',
+            item: {
+                id: 'mcp-item-2',
+                type: 'mcp_call',
+                server_label: 'hubspot',
+                name: 'get_contact',
+                call_id: 'call-2',
+                arguments: '{"email":"ada@example.test"}',
+                error: { message: 'Contact lookup failed' },
+            },
+        });
+
+        expect(completed).toMatchObject({
+            type: 'mcp.lifecycle',
+            event: {
+                id: 'mcp-item-1',
+                eventType: 'mcp.call.completed',
+                serverLabel: 'savvy_intelligence',
+                toolName: 'search_knowledge',
+                callId: 'call-1',
+                itemId: 'mcp-item-1',
+                responseId: 'response-1',
+                arguments: { query: 'pricing' },
+                output: { answer: 'Enterprise pricing is annual.' },
+            },
+        });
+        expect(failed).toMatchObject({
+            type: 'mcp.lifecycle',
+            event: {
+                eventType: 'mcp.call.failed',
+                error: 'Contact lookup failed',
+            },
+        });
     });
 
     it('does not emit empty final transcripts', () => {

@@ -60,6 +60,7 @@ export function useMeetingCaptureOrchestrator(dependencies: MeetingCaptureOrches
     const needsRecallSettings = ref(false);
     const recoveryRequired = ref(false);
     let recallCopilotConnected = false;
+    let localCopilotStart: Promise<void> | null = null;
 
     function clearStartFeedback(): void {
         error.value = null;
@@ -100,13 +101,13 @@ export function useMeetingCaptureOrchestrator(dependencies: MeetingCaptureOrches
             stage = 'realtime';
             await dependencies.connectSalespersonTranscription();
             await dependencies.connectCustomerTranscription();
-            await dependencies.connectCopilot();
             stage = 'microphone';
             await dependencies.startMicrophone();
             stage = 'system-audio';
             await dependencies.startSystemAudio();
             dependencies.setActive(true);
             dependencies.setConnectionStatus('connected');
+            startLocalCopilot();
             return true;
         } catch (caught) {
             await rollbackLocalStartup(sessionId);
@@ -115,6 +116,18 @@ export function useMeetingCaptureOrchestrator(dependencies: MeetingCaptureOrches
         } finally {
             busy.value = false;
         }
+    }
+
+    function startLocalCopilot(): void {
+        const start = Promise.resolve().then(dependencies.connectCopilot);
+        localCopilotStart = start;
+        void start.catch(() => {
+            if (localCopilotStart !== start) return;
+
+            localCopilotStart = null;
+            dependencies.disconnectCopilot();
+            dependencies.onError('Live coaching is unavailable. Transcription is still running.');
+        });
     }
 
     async function rollbackLocalStartup(sessionId: number | null): Promise<void> {
@@ -175,7 +188,15 @@ export function useMeetingCaptureOrchestrator(dependencies: MeetingCaptureOrches
                 localFallbackAvailable.value = true;
                 error.value = 'Recall has no available meeting capacity.';
             } else {
-                error.value = 'Unable to start Teams capture.';
+                const response = isRecord(caught) && isRecord(caught.response) ? caught.response.data : null;
+                const failure = isRecord(response) && isRecord(response.error) ? response.error : null;
+                const recoveringStart =
+                    failure?.code === 'recall_create_ambiguous' ||
+                    failure?.code === 'recall_create_busy' ||
+                    failure?.code === 'recall_capture_stopping' ||
+                    failure?.code === 'recall_capture_unverified' ||
+                    failure?.code === 'recall_authentication_failed';
+                error.value = recoveringStart && typeof failure.message === 'string' ? failure.message : 'Unable to start Teams capture.';
             }
 
             if (captureStarted && sessionId !== null) {
@@ -299,9 +320,16 @@ export function useMeetingCaptureOrchestrator(dependencies: MeetingCaptureOrches
 
         await safely(dependencies.stopLocalAudio);
         const transcriptsDrained = await safelyResult(dependencies.drainLocalTranscriptions, false);
-        const copilotFlushed = await safelyResult(dependencies.flushCopilot, false);
+        if (localCopilotStart !== null) {
+            localCopilotStart = null;
+            const copilotFlushed = await safelyResult(dependencies.flushCopilot, false);
+            dependencies.disconnectCopilot();
+            if (!copilotFlushed) {
+                dependencies.onError('Some live coaching could not finish before the call ended.');
+            }
+        }
         const persistenceFlushed = await safelyResult(dependencies.flushPersistence, false);
-        if (!transcriptsDrained || !copilotFlushed || !persistenceFlushed) {
+        if (!transcriptsDrained || !persistenceFlushed) {
             recoveryRequired.value = true;
             report('Local call data is still waiting to be saved. Retry End Call.');
             return false;
@@ -317,7 +345,6 @@ export function useMeetingCaptureOrchestrator(dependencies: MeetingCaptureOrches
 
         dependencies.disconnectSalespersonTranscription();
         dependencies.disconnectCustomerTranscription();
-        dependencies.disconnectCopilot();
         finishStoppedSession();
         return true;
     }

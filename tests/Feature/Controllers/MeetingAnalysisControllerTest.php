@@ -8,10 +8,12 @@ use App\Jobs\AnalyzeRecallCapture;
 use App\Models\ConversationInsight;
 use App\Models\ConversationSession;
 use App\Models\ConversationTranscript;
+use App\Models\McpToolConfig;
 use App\Models\MeetingAnalysisDelivery;
 use App\Models\MeetingCaptureSession;
 use App\Models\MeetingParticipant;
 use App\Models\SecureSetting;
+use App\Services\SalesToolRegistry;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -541,6 +543,27 @@ it('analyzes a claimed Recall delivery through Responses and persists cards befo
         'key' => SecureSetting::OPENAI_API_KEY,
         'value' => mockApiKey(),
     ]);
+    $registry = app(SalesToolRegistry::class);
+    $mcpConnection = [
+        'server_label' => 'sales_docs',
+        'server_url' => 'https://example.com/mcp',
+        'authorization' => 'private-docs-token',
+    ];
+    $capabilitySnapshot = $registry->buildCapabilitySnapshot($mcpConnection, [[
+        'name' => 'search_docs',
+        'annotations' => ['readOnlyHint' => true, 'destructiveHint' => false],
+    ]]);
+    $mcpConfig = McpToolConfig::query()->create([
+        'name' => 'Sales Docs',
+        ...$mcpConnection,
+        'allowed_tools' => ['search_docs'],
+        'require_approval' => 'never',
+        'trust_status' => 'trusted',
+        'is_enabled' => true,
+        'is_read_only' => true,
+        'capability_snapshot' => $capabilitySnapshot,
+        'capability_attestation' => $registry->attestCapabilitySnapshot($capabilitySnapshot),
+    ]);
     $delivery = createAnalysisTurn($this->capture, $this->customer, 'responses-current', 100);
     $claim = $this->postJson(
         "/meeting-captures/{$this->capture->id}/analysis-deliveries/claim",
@@ -550,17 +573,28 @@ it('analyzes a claimed Recall delivery through Responses and persists cards befo
         'api.openai.com/v1/responses' => Http::response([
             'id' => 'resp_recall_1',
             'status' => 'completed',
-            'output' => [[
-                'type' => 'function_call',
-                'name' => 'capture_pain_point',
-                'call_id' => 'call_recall_pain_1',
-                'arguments' => json_encode([
-                    'text' => 'Manual reporting consumes the customer team.',
-                    'category' => 'operations',
-                    'severity' => 'high',
-                    'evidence_item_ids' => ['responses-current'],
-                ], JSON_THROW_ON_ERROR),
-            ]],
+            'output' => [
+                [
+                    'id' => 'mcpl_sales_docs',
+                    'type' => 'mcp_list_tools',
+                    'server_label' => 'sales_docs',
+                    'tools' => [[
+                        'name' => 'search_docs',
+                        'annotations' => ['readOnlyHint' => true, 'destructiveHint' => false],
+                    ]],
+                ],
+                [
+                    'type' => 'function_call',
+                    'name' => 'capture_pain_point',
+                    'call_id' => 'call_recall_pain_1',
+                    'arguments' => json_encode([
+                        'text' => 'Manual reporting consumes the customer team.',
+                        'category' => 'operations',
+                        'severity' => 'high',
+                        'evidence_item_ids' => ['responses-current'],
+                    ], JSON_THROW_ON_ERROR),
+                ],
+            ],
         ]),
     ]);
 
@@ -579,7 +613,11 @@ it('analyzes a claimed Recall delivery through Responses and persists cards befo
             'analysis_delivery_id' => $delivery->id,
             'openai_response_id' => 'resp_recall_1',
             'analysis_driver' => 'responses',
-        ]);
+        ])
+        ->and($mcpConfig->fresh()->capability_snapshot['connection_fingerprint'])
+        ->toBe($registry->connectionFingerprint($mcpConfig->fresh()->toArray()))
+        ->and($registry->remoteTools()[0]['require_approval'])
+        ->toBe('never');
 
     Http::assertSent(function ($request): bool {
         $payload = $request->data();

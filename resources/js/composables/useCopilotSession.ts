@@ -1,6 +1,6 @@
 import { normalizeRealtimeEvents, parseRealtimeEvent } from '@/services/realtimeEventNormalizer';
 import { openRealtimeSocket } from '@/services/realtimeSocket';
-import type { AnalysisTurn } from '@/types/realtimeAgent';
+import type { AnalysisTurn, McpLifecycleEvent, McpProvenance } from '@/types/realtimeAgent';
 import axios from 'axios';
 import { ref } from 'vue';
 
@@ -8,12 +8,15 @@ interface UiToolContext {
     analysisDeliveryId?: number;
     evidenceItemIds: string[];
     evidenceItemDeliveryIds: Record<string, number>;
+    mcpProvenance?: McpProvenance[];
 }
 
 interface Options {
     templateId?: string | null | (() => string | null | undefined);
     onUiTool: (name: string, args: Record<string, unknown>, callId: string, context: UiToolContext) => boolean | void | Promise<boolean | void>;
     onApproval: (request: { id: string; name: string; arguments: Record<string, unknown>; serverLabel?: string }) => void;
+    onApprovalStateReset?: () => void;
+    onMcpEvent?: (event: McpLifecycleEvent) => void;
     onStatus: (message: string) => void;
     onError: (message: string) => void;
 }
@@ -42,6 +45,7 @@ interface ActiveResponse {
     finishing: boolean;
     invalidToolCall: boolean;
     talkTrackAccepted: boolean;
+    mcpProvenance: McpProvenance[];
 }
 
 interface RealtimeResponseIdentity {
@@ -81,18 +85,15 @@ export function useCopilotSession(options: Options) {
     const unresolvedEntries = new Set<AnalysisEntry>();
     const processedCallPromises = new Map<string, Promise<ToolResult>>();
     const processedCallIdOrder: string[] = [];
-    const settledMcpServers = new Set<string>();
     const awaitingApprovalIds = new Set<string>();
+    const mcpStartedAt = new Map<string, number>();
     let activeResponse: ActiveResponse | null = null;
     let connectAttempt: ConnectAttempt | null = null;
     let analysisTimer: ReturnType<typeof setTimeout> | null = null;
     let responseTimer: ReturnType<typeof setTimeout> | null = null;
-    let toolsReadyTimer: ReturnType<typeof setTimeout> | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let desiredConnected = false;
     let reconnectAttempts = 0;
-    let expectedMcpServers = 0;
-    let toolsReady = true;
     let localItemSequence = 0;
     let analysisBatchSequence = 0;
     let clientEventSequence = 0;
@@ -153,9 +154,7 @@ export function useCopilotSession(options: Options) {
             throw new Error(SAFE_DISCONNECT_ERROR);
         }
 
-        expectedMcpServers = Number(data.mcpToolCount ?? data.mcp_tool_count) || 0;
-        toolsReady = expectedMcpServers === 0;
-        settledMcpServers.clear();
+        const expectedMcpServers = Number(data.mcpToolCount ?? data.mcp_tool_count) || 0;
 
         const ws = await openRealtimeSocket(data.clientSecret, data.session.model).catch((error) => {
             if (!isCurrentConnection(generation)) throw new Error(SAFE_DISCONNECT_ERROR);
@@ -176,7 +175,14 @@ export function useCopilotSession(options: Options) {
 
             bindCreatedResponse(parsed);
 
-            for (const normalized of normalizeRealtimeEvents(parsed)) {
+            const normalizedEvents = normalizeRealtimeEvents(parsed);
+            for (const normalized of normalizedEvents.filter((item) => item.type === 'mcp.lifecycle')) {
+                const event = withMcpTiming(normalized.event);
+                captureMcpProvenance(event);
+                options.onMcpEvent?.(event);
+            }
+
+            for (const normalized of normalizedEvents) {
                 if (normalized.type === 'function.call') {
                     handleUiToolCall(normalized.name, normalized.arguments, normalized.callId, normalized.responseId);
                 }
@@ -189,15 +195,6 @@ export function useCopilotSession(options: Options) {
 
                 if (normalized.type === 'mcp.status') {
                     options.onStatus(normalized.message);
-                    if (normalized.status === 'ready' || normalized.status === 'failed') {
-                        settledMcpServers.add(normalized.itemId ?? normalized.serverLabel ?? `server-${settledMcpServers.size}`);
-                        if (settledMcpServers.size >= expectedMcpServers) {
-                            toolsReady = true;
-                            if (toolsReadyTimer) globalThis.clearTimeout(toolsReadyTimer);
-                            toolsReadyTimer = null;
-                            scheduleAnalysis(0);
-                        }
-                    }
                 }
 
                 if (normalized.type === 'response.done' && isCurrentResponse(parsed.response)) {
@@ -219,7 +216,7 @@ export function useCopilotSession(options: Options) {
         ws.addEventListener('close', () => {
             if (socket.value !== ws) return;
             socket.value = null;
-            awaitingApprovalIds.clear();
+            invalidateApprovals();
             status.value = isCurrentConnection(generation) ? 'connecting' : 'disconnected';
 
             if (isCurrentConnection(generation)) {
@@ -244,14 +241,8 @@ export function useCopilotSession(options: Options) {
 
         reconnectAttempts = 0;
         status.value = 'connected';
-        if (!toolsReady) {
+        if (expectedMcpServers > 0) {
             options.onStatus('Loading remote sales tools');
-            toolsReadyTimer = globalThis.setTimeout(() => {
-                if (!isCurrentConnection(generation)) return;
-                toolsReady = true;
-                options.onStatus('Remote tools timed out; local guidance remains available');
-                scheduleAnalysis(0);
-            }, 8_000);
         }
         scheduleAnalysis(0);
     };
@@ -332,7 +323,7 @@ export function useCopilotSession(options: Options) {
 
     const drainAnalysis = () => {
         const ws = socket.value;
-        if (pendingEntries.length === 0 || activeResponse || !toolsReady || status.value !== 'connected' || ws?.readyState !== WebSocket.OPEN) {
+        if (pendingEntries.length === 0 || activeResponse || status.value !== 'connected' || ws?.readyState !== WebSocket.OPEN) {
             return;
         }
 
@@ -348,6 +339,7 @@ export function useCopilotSession(options: Options) {
             finishing: false,
             invalidToolCall: false,
             talkTrackAccepted: false,
+            mcpProvenance: [],
         };
         updateDelayedState();
         armResponseTimeout(ws);
@@ -370,7 +362,7 @@ export function useCopilotSession(options: Options) {
                     type: 'response.create',
                     event_id: createEventId,
                     response: {
-                        conversation: 'none',
+                        conversation: 'auto',
                         metadata: {
                             source: 'sales_copilot_analysis',
                             latest_speaker: latest.role,
@@ -415,7 +407,7 @@ export function useCopilotSession(options: Options) {
 
         const normalizedCallId = typeof callId === 'string' ? callId.trim() : '';
         const normalizedName = typeof name === 'string' ? name.trim() : '';
-        const context = contextFor(response.entries, normalizedName, args);
+        const context = contextFor(response.entries, normalizedName, args, response.mcpProvenance);
         if (!normalizedCallId || !normalizedName || !context) {
             registerInvalidToolCall(response);
             return;
@@ -446,7 +438,12 @@ export function useCopilotSession(options: Options) {
         response.toolPromises.set(normalizedCallId, toolPromise);
     };
 
-    const contextFor = (entries: AnalysisEntry[], toolName: string, args: Record<string, unknown>): UiToolContext | null => {
+    const contextFor = (
+        entries: AnalysisEntry[],
+        toolName: string,
+        args: Record<string, unknown>,
+        mcpProvenance: McpProvenance[],
+    ): UiToolContext | null => {
         const entriesByItemId = new Map(entries.map((entry) => [entry.turn.itemId, entry]));
         const requiresEvidence = toolName === 'capture_pain_point' || toolName === 'capture_discussion_topic';
         const hasRecallDeliveries = entries.some((entry) => entry.turn.analysisDeliveryId !== undefined);
@@ -493,6 +490,7 @@ export function useCopilotSession(options: Options) {
             ...(analysisDeliveryId === undefined ? {} : { analysisDeliveryId }),
             evidenceItemIds,
             evidenceItemDeliveryIds,
+            ...(mcpProvenance.length === 0 ? {} : { mcpProvenance: [...mcpProvenance] }),
         };
     };
 
@@ -527,7 +525,7 @@ export function useCopilotSession(options: Options) {
 
         response.finishing = true;
         clearResponseTimer();
-        awaitingApprovalIds.clear();
+        invalidateApprovals();
         const toolResults = await Promise.all(response.toolPromises.values());
 
         if (activeResponse !== response) return;
@@ -606,7 +604,7 @@ export function useCopilotSession(options: Options) {
 
         clearResponseTimer();
         activeResponse = null;
-        awaitingApprovalIds.clear();
+        invalidateApprovals();
         const retryable: AnalysisEntry[] = [];
         let exhausted = false;
 
@@ -665,6 +663,57 @@ export function useCopilotSession(options: Options) {
         responseTimer = null;
     };
 
+    const withMcpTiming = (event: McpLifecycleEvent): McpLifecycleEvent => {
+        const timingId = event.itemId ?? event.callId ?? event.id;
+        if (event.status === 'loading' || event.status === 'running') {
+            const startedAt = mcpStartedAt.get(timingId) ?? event.occurredAt;
+            mcpStartedAt.set(timingId, startedAt);
+            return { ...event, startedAt };
+        }
+
+        if (event.status === 'ready' || event.status === 'completed' || event.status === 'failed') {
+            const completedAt = event.occurredAt;
+            const startedAt = mcpStartedAt.get(timingId);
+            mcpStartedAt.delete(timingId);
+            return {
+                ...event,
+                ...(startedAt === undefined ? {} : { startedAt, durationMs: Math.max(0, completedAt - startedAt) }),
+                completedAt,
+            };
+        }
+
+        return event;
+    };
+
+    const captureMcpProvenance = (event: McpLifecycleEvent) => {
+        const response = activeResponse;
+        if (!response || event.eventType !== 'mcp.call.completed' || (event.responseId !== undefined && response.responseId !== event.responseId)) {
+            return;
+        }
+
+        const openaiItemId = event.itemId ?? event.callId;
+        if (!openaiItemId || response.mcpProvenance.some((item) => item.openaiItemId === openaiItemId)) return;
+        const evidenceItemIds = unique(response.entries.map((entry) => entry.turn.itemId));
+        const provenance: McpProvenance = {
+            source: 'realtime',
+            ...(event.serverLabel === undefined ? {} : { serverLabel: event.serverLabel }),
+            ...(event.toolName === undefined ? {} : { toolName: event.toolName }),
+            ...(event.callId === undefined ? {} : { callId: event.callId }),
+            status: event.status,
+            ...(response.responseId === undefined ? {} : { openaiResponseId: response.responseId }),
+            openaiItemId,
+            evidenceItemIds,
+        };
+        response.mcpProvenance.push(provenance);
+        event.provenance = provenance;
+    };
+
+    const invalidateApprovals = () => {
+        if (awaitingApprovalIds.size === 0) return;
+        awaitingApprovalIds.clear();
+        options.onApprovalStateReset?.();
+    };
+
     const approveMcpRequest = (approvalRequestId: string, approve: boolean, reason?: string): boolean => {
         const ws = socket.value;
         if (ws?.readyState !== WebSocket.OPEN || !awaitingApprovalIds.has(approvalRequestId)) return false;
@@ -673,6 +722,7 @@ export function useCopilotSession(options: Options) {
                 JSON.stringify({
                     type: 'conversation.item.create',
                     item: {
+                        id: `mcp_approval_${approvalRequestId}`,
                         type: 'mcp_approval_response',
                         approval_request_id: approvalRequestId,
                         approve,
@@ -694,10 +744,8 @@ export function useCopilotSession(options: Options) {
         connectionGeneration += 1;
         connectAttempt = null;
         if (analysisTimer) globalThis.clearTimeout(analysisTimer);
-        if (toolsReadyTimer) globalThis.clearTimeout(toolsReadyTimer);
         if (reconnectTimer) globalThis.clearTimeout(reconnectTimer);
         analysisTimer = null;
-        toolsReadyTimer = null;
         reconnectTimer = null;
         clearResponseTimer();
 
@@ -729,7 +777,8 @@ export function useCopilotSession(options: Options) {
             }
         }
         ws?.close();
-        awaitingApprovalIds.clear();
+        invalidateApprovals();
+        mcpStartedAt.clear();
         processedCallPromises.clear();
         processedCallIdOrder.length = 0;
         status.value = 'disconnected';

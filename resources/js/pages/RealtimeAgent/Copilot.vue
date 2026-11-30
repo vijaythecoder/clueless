@@ -34,11 +34,20 @@
                         class="flex min-h-[240px] flex-[5] flex-col overflow-hidden rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-900"
                     >
                         <div class="mb-3 flex items-center justify-between">
-                            <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">Knowledgebase</h3>
-                            <span class="text-xs text-gray-500 dark:text-gray-400">{{ remoteToolStatus }}</span>
+                            <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">Knowledge & Context</h3>
+                            <span class="text-xs" :class="remoteToolStatusClass">{{ knowledgeStatus }}</span>
+                        </div>
+                        <div v-if="mcpActivity.length > 0" class="mb-3 space-y-1 border-b border-gray-100 pb-3 dark:border-gray-800">
+                            <div v-for="event in mcpActivity" :key="`${event.eventType}-${event.id}`" class="flex items-center gap-2 text-[11px]">
+                                <span
+                                    class="h-1.5 w-1.5 shrink-0 rounded-full"
+                                    :class="event.status === 'failed' ? 'bg-red-500' : event.status === 'running' ? 'bg-blue-500' : 'bg-emerald-500'"
+                                ></span>
+                                <span class="truncate text-gray-600 dark:text-gray-400">{{ formatMcpActivity(event) }}</span>
+                            </div>
                         </div>
                         <div v-if="knowledgeCards.length === 0" class="py-4 text-center text-xs text-gray-600 dark:text-gray-400">
-                            Remote knowledge and talk tracks will appear during the call.
+                            Conversation context and sourced knowledge will appear during the call.
                         </div>
                         <div v-else class="scrollbar-thin min-h-0 flex-1 space-y-2 overflow-y-auto">
                             <article
@@ -48,9 +57,27 @@
                             >
                                 <div class="mb-1 flex items-start justify-between gap-2">
                                     <h4 class="text-xs font-semibold text-gray-700 uppercase dark:text-gray-300">{{ card.title }}</h4>
-                                    <span v-if="card.source" class="shrink-0 text-[11px] text-gray-500">{{ card.source }}</span>
+                                    <span
+                                        class="shrink-0 rounded border px-1.5 py-0.5 text-[10px]"
+                                        :class="
+                                            card.kind === 'external_knowledge'
+                                                ? 'border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300'
+                                                : 'border-gray-200 text-gray-500 dark:border-gray-700 dark:text-gray-400'
+                                        "
+                                    >
+                                        {{ card.kind === 'external_knowledge' ? card.source : 'Conversation context' }}
+                                    </span>
                                 </div>
                                 <p class="text-sm whitespace-pre-wrap text-gray-700 dark:text-gray-300">{{ card.content }}</p>
+                                <div v-if="card.provenance?.length" class="mt-2 flex flex-wrap gap-1.5">
+                                    <span
+                                        v-for="source in card.provenance"
+                                        :key="source.openaiItemId ?? `${source.serverLabel}-${source.toolName}`"
+                                        class="rounded border border-gray-200 px-1.5 py-0.5 text-[10px] text-gray-500 dark:border-gray-700 dark:text-gray-400"
+                                    >
+                                        {{ formatProvenance(source) }}
+                                    </span>
+                                </div>
                             </article>
                         </div>
                     </section>
@@ -92,11 +119,18 @@
                     <div class="flex justify-end gap-2">
                         <button
                             class="rounded border border-gray-300 px-3 py-1 text-xs dark:border-gray-700"
-                            @click="resolveApproval(approval.id, false)"
+                            :disabled="resolvingApprovalIds.has(approval.id)"
+                            @click="resolveApproval(approval, false)"
                         >
                             Reject
                         </button>
-                        <button class="rounded bg-blue-600 px-3 py-1 text-xs text-white" @click="resolveApproval(approval.id, true)">Approve</button>
+                        <button
+                            class="rounded bg-blue-600 px-3 py-1 text-xs text-white disabled:opacity-50"
+                            :disabled="resolvingApprovalIds.has(approval.id)"
+                            @click="resolveApproval(approval, true)"
+                        >
+                            Approve
+                        </button>
                     </div>
                 </div>
             </div>
@@ -148,10 +182,12 @@ import { useRealtimeTranscriptionSession } from '@/composables/useRealtimeTransc
 import { useRecallMeetingSession } from '@/composables/useRecallMeetingSession';
 import { useScreenProtection } from '@/composables/useScreenProtection';
 import { AudioTurnSegmenter } from '@/services/audioTurnSegmenter';
+import { LocalTranscriptOutbox } from '@/services/localTranscriptOutbox';
 import { ReliableBatchQueue } from '@/services/reliableQueue';
 import { useRealtimeAgentStore } from '@/stores/realtimeAgent';
 import { useSettingsStore } from '@/stores/settings';
 import type { AnalysisDelivery, MeetingCaptureStatus, MeetingParticipant } from '@/types/meetingCapture';
+import type { McpLifecycleEvent, McpProvenance, ToolApprovalRequest } from '@/types/realtimeAgent';
 import type { PendingVisit } from '@inertiajs/core';
 import { router } from '@inertiajs/vue3';
 import axios from 'axios';
@@ -170,7 +206,8 @@ const captureStatus = ref<MeetingCaptureStatus | null>(null);
 const meetingParticipants = ref<MeetingParticipant[]>([]);
 const isAssigningParticipant = ref(false);
 const participantRoleError = ref<string | null>(null);
-const remoteToolStatus = ref('Ready');
+const remoteToolStatus = ref('Context ready');
+const resolvingApprovalIds = ref(new Set<string>());
 const saveInterval = ref<ReturnType<typeof setInterval> | null>(null);
 const commitInterval = ref<ReturnType<typeof setInterval> | null>(null);
 const callDurationSeconds = ref(0);
@@ -178,12 +215,14 @@ const durationInterval = ref<ReturnType<typeof setInterval> | null>(null);
 const isTransitioning = ref(false);
 const recallWarnings = new Set<string>();
 let recallDrainTimedOut = false;
+let localJournalWriteFailed = false;
 const salespersonSegmenter = new AudioTurnSegmenter();
 const customerSegmenter = new AudioTurnSegmenter();
-const transcriptQueue = new ReliableBatchQueue<Record<string, unknown>>(async (transcripts) => {
-    if (!currentSessionId.value) throw new Error('No conversation session is available');
-    await axios.post(`/conversations/${currentSessionId.value}/transcripts`, { transcripts });
-});
+const localTranscriptOutbox = window.localTranscriptJournal
+    ? new LocalTranscriptOutbox(window.localTranscriptJournal, async (sessionId, transcripts) => {
+          await axios.post(`/conversations/${sessionId}/transcripts`, { transcripts });
+      })
+    : null;
 const insightQueue = new ReliableBatchQueue<Record<string, unknown>>(async (insights) => {
     if (!currentSessionId.value) throw new Error('No conversation session is available');
     await axios.post(`/conversations/${currentSessionId.value}/insights`, { insights });
@@ -193,6 +232,10 @@ const selectedTemplate = computed(() => realtimeStore.selectedTemplate);
 const knowledgeCards = computed(() => realtimeStore.knowledgeCards);
 const talkTracks = computed(() => realtimeStore.talkTracks);
 const pendingApprovals = computed(() => realtimeStore.pendingApprovals);
+const mcpActivity = computed(() => realtimeStore.mcpEvents.filter((event) => event.eventType !== 'mcp.tools.loading').slice(0, 3));
+const remoteToolStatusClass = computed(() =>
+    realtimeStore.mcpEvents[0]?.status === 'failed' ? 'text-red-600 dark:text-red-400' : 'text-gray-500 dark:text-gray-400',
+);
 const isProtectionEnabled = computed(() => screenProtection.isProtectionEnabled.value);
 const isOverlayMode = computed(() => overlayMode.isOverlayMode.value);
 
@@ -217,7 +260,9 @@ const customerSession = useRealtimeTranscriptionSession({
 const copilotSession = useCopilotSession({
     templateId: () => selectedTemplate.value?.id,
     onUiTool: handleUiTool,
-    onApproval: (request) => realtimeStore.addApprovalRequest({ ...request, timestamp: Date.now() }),
+    onApproval: (request) => realtimeStore.addApprovalRequest({ ...request, transport: 'realtime', timestamp: Date.now() }),
+    onApprovalStateReset: () => realtimeStore.clearApprovalRequests('realtime'),
+    onMcpEvent: handleMcpEvent,
     onStatus: (message) => {
         remoteToolStatus.value = message;
     },
@@ -254,6 +299,11 @@ const recallSession = useRecallMeetingSession({
     onUiTool: async (tool) => {
         await handleUiTool(tool.name, tool.arguments, tool.call_id, tool.context, false);
     },
+    onMcpEvent: handleMcpEvent,
+    onMcpReset: () => {
+        realtimeStore.clearApprovalRequests('recall');
+        realtimeStore.clearMcpEvents('responses');
+    },
     onError: addRecallWarning,
 });
 
@@ -279,7 +329,10 @@ const captureOrchestrator = useMeetingCaptureOrchestrator({
             customerSession.appendPcm16(audio);
         }, handleCustomerAudioFailure),
     stopLocalAudio: () => audioSources.stop(),
-    checkLocalPermissions: () => audioSources.checkPermissions(),
+    checkLocalPermissions: async () => {
+        await audioSources.checkPermissions();
+        if (!localTranscriptOutbox) throw new Error('Local transcript storage is unavailable. Restart Clueless with the current desktop build.');
+    },
     checkRecallReadiness: async () => {
         const { data } = await axios.get('/api/recall/status');
 
@@ -326,6 +379,15 @@ const captureOrchestrator = useMeetingCaptureOrchestrator({
     onError: addCaptureError,
 });
 
+const knowledgeStatus = computed(() => {
+    if (captureOrchestrator.mode.value === 'local' && realtimeStore.isActive) {
+        if (copilotSession.status.value === 'connecting') return 'Connecting live coach…';
+        if (copilotSession.status.value === 'disconnected') return 'Coaching unavailable';
+    }
+
+    return remoteToolStatus.value;
+});
+
 const showParticipantRoleModal = computed(() => shouldShowParticipantAssignment(captureOrchestrator.mode.value, meetingParticipants.value));
 
 const callLifecycleGuard = useCallLifecycleAdapter<PendingVisit>({
@@ -338,6 +400,7 @@ const callLifecycleGuard = useCallLifecycleAdapter<PendingVisit>({
 onMounted(async () => {
     settingsStore.setOverlaySupported(overlayMode.isSupported.value);
     settingsStore.setProtectionSupported(screenProtection.isProtectionSupported.value);
+    void restoreLocalTranscripts();
     await checkApiKey();
     await fetchTemplates();
 
@@ -383,7 +446,7 @@ const startLocalCapture = async () => {
         if ((await runCaptureActivation(() => captureOrchestrator.startLocal())) === true) {
             showCaptureModal.value = false;
             beginSessionTimers(true);
-            addSystemMessage('Silent Local sales copilot started.');
+            addSystemMessage('Local transcription started.');
         }
     } finally {
         isTransitioning.value = false;
@@ -452,6 +515,7 @@ function prepareNewCapture(): void {
     meetingParticipants.value = [];
     participantRoleError.value = null;
     recallWarnings.clear();
+    localJournalWriteFailed = false;
     callDurationSeconds.value = 0;
 }
 
@@ -514,19 +578,31 @@ function commitSettledAudio() {
 
 function handleTranscriptCompleted(speaker: 'salesperson' | 'customer', itemId: string, text: string) {
     const transcript = text.trim();
-    if (!transcript) return;
+    const sessionId = currentSessionId.value;
+    if (!transcript || sessionId === null || !localTranscriptOutbox) return;
+
+    void localTranscriptOutbox
+        .record(sessionId, {
+            speaker,
+            source_stream: speaker,
+            text: transcript,
+            spoken_at: Date.now(),
+            openai_item_id: itemId,
+            status: 'final',
+            group_id: `${speaker}-${itemId}`,
+        })
+        .then(
+            () => {
+                localJournalWriteFailed = false;
+            },
+            () => {
+                if (localJournalWriteFailed) return;
+                localJournalWriteFailed = true;
+                addSystemError('Local transcript could not be saved to disk. Clueless will retry while the app stays open.');
+            },
+        );
 
     realtimeStore.finalizeTranscript(speaker, itemId, transcript, speaker);
-    transcriptQueue.push({
-        speaker,
-        source_stream: speaker,
-        text: transcript,
-        spoken_at: Date.now(),
-        openai_item_id: itemId,
-        status: 'final',
-        group_id: `${speaker}-${itemId}`,
-    });
-
     const context = realtimeStore.transcriptGroups
         .slice(-8)
         .map((group) => `${group.role}: ${group.messages.map((message) => message.text).join(' ')}`)
@@ -534,12 +610,15 @@ function handleTranscriptCompleted(speaker: 'salesperson' | 'customer', itemId: 
 
     realtimeStore.setConversationContext(context);
     if (speaker === 'customer') realtimeStore.setLastCustomerMessage(transcript);
-    void copilotSession.analyzeTurn(speaker, transcript, context).catch(() => undefined);
+    if (copilotSession.status.value === 'connected') {
+        void copilotSession.analyzeTurn(speaker, transcript, context).catch(() => undefined);
+    }
 }
 
 interface CopilotUiToolContext {
     analysisDeliveryId?: number;
     evidenceItemDeliveryIds: Record<string, number>;
+    mcpProvenance?: McpProvenance[];
 }
 
 async function handleUiTool(
@@ -554,19 +633,25 @@ async function handleUiTool(
         case 'show_knowledge_card': {
             const title = requiredText(args.title, 'Knowledge card title');
             const content = requiredText(args.content, 'Knowledge card content');
+            const hasExternalKnowledge = (context.mcpProvenance?.length ?? 0) > 0;
             if (persist)
                 await persistToolInsight({
                     insight_type: 'knowledge_card',
                     tool_call_id: callId,
                     card_type: 'knowledge_card',
                     data: args,
+                    metadata: {
+                        knowledge_kind: hasExternalKnowledge ? 'external_knowledge' : 'conversation_context',
+                        ...(context.mcpProvenance?.length ? { mcp_provenance: context.mcpProvenance } : {}),
+                    },
                     captured_at: now,
                 });
             realtimeStore.showKnowledgeCard({
                 title,
                 content,
-                source: args.source ? String(args.source) : undefined,
                 confidence: typeof args.confidence === 'number' ? clamp(args.confidence, 0, 1) : undefined,
+                toolCallId: callId,
+                ...(context.mcpProvenance?.length ? { provenance: context.mcpProvenance } : {}),
             });
             return true;
         }
@@ -578,6 +663,8 @@ async function handleUiTool(
                 text,
                 reason: args.reason ? String(args.reason) : undefined,
                 priority: normalizePriority(args.priority),
+                toolCallId: callId,
+                ...(typeof args.canonical_key === 'string' && args.canonical_key.trim() ? { canonicalKey: args.canonical_key.trim() } : {}),
             });
             return true;
         }
@@ -625,15 +712,18 @@ async function handleUiTool(
                     data: args,
                     captured_at: now,
                 });
-            realtimeStore.updateCustomerIntelligence({
-                intent,
-                buyingStage: String(args.buyingStage ?? realtimeStore.customerIntelligence.buyingStage),
-                sentiment,
-                engagementLevel:
-                    typeof args.engagementLevel === 'number'
-                        ? clamp(args.engagementLevel, 0, 100)
-                        : realtimeStore.customerIntelligence.engagementLevel,
-            });
+            realtimeStore.updateCustomerIntelligence(
+                {
+                    intent,
+                    buyingStage: String(args.buyingStage ?? realtimeStore.customerIntelligence.buyingStage),
+                    sentiment,
+                    engagementLevel:
+                        typeof args.engagementLevel === 'number'
+                            ? clamp(args.engagementLevel, 0, 100)
+                            : realtimeStore.customerIntelligence.engagementLevel,
+                },
+                persist ? 'local' : 'server',
+            );
             return true;
         }
         case 'capture_pain_point': {
@@ -660,6 +750,7 @@ async function handleUiTool(
                 ...(category === null ? {} : { category }),
                 severity,
                 evidenceItemIds: evidence.itemIds,
+                ...(typeof args.canonical_key === 'string' && args.canonical_key.trim() ? { canonicalKey: args.canonical_key.trim() } : {}),
             });
             return true;
         }
@@ -687,6 +778,7 @@ async function handleUiTool(
                 sentiment,
                 context: topicContext,
                 evidenceItemIds: evidence.itemIds,
+                ...(typeof args.canonical_key === 'string' && args.canonical_key.trim() ? { canonicalKey: args.canonical_key.trim() } : {}),
             });
             return true;
         }
@@ -745,52 +837,147 @@ async function startConversationSession(): Promise<number> {
 }
 
 async function endConversationSession(sessionId: number): Promise<void> {
+    const finalIntelligence = realtimeStore.finalCustomerIntelligence;
     await axios.post(`/conversations/${sessionId}/end`, {
         duration_seconds: callDurationSeconds.value,
-        final_intent: realtimeStore.customerIntelligence.intent,
-        final_buying_stage: realtimeStore.customerIntelligence.buyingStage,
-        final_engagement_level: realtimeStore.customerIntelligence.engagementLevel,
-        final_sentiment: realtimeStore.customerIntelligence.sentiment,
+        final_intent: finalIntelligence.intent,
+        final_buying_stage: finalIntelligence.buyingStage,
+        final_engagement_level: finalIntelligence.engagementLevel,
+        final_sentiment: finalIntelligence.sentiment,
         ai_summary: null,
     });
 }
 
+async function restoreLocalTranscripts(): Promise<void> {
+    if (!localTranscriptOutbox) return;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            const recovered = await localTranscriptOutbox.replay();
+            if (recovered > 0) addSystemMessage('Local transcripts recovered. Open History to review them.');
+            return;
+        } catch {
+            if (attempt === 2) {
+                addSystemError('Some Local transcripts could not be restored. Restart Clueless to retry.');
+                return;
+            }
+            await new Promise((resolve) => globalThis.setTimeout(resolve, 250 * 2 ** attempt));
+        }
+    }
+}
+
 async function saveQueuedData(force = false): Promise<boolean> {
-    if (!currentSessionId.value) return true;
-    if (!force && transcriptQueue.size === 0 && insightQueue.size === 0) return true;
+    const sessionId = currentSessionId.value;
+    if (sessionId === null) return true;
+    const isLocal = captureOrchestrator.mode.value === 'local';
+    if (!force && !isLocal && insightQueue.size === 0) return true;
 
     const attempts = force ? 3 : 1;
     for (let attempt = 0; attempt < attempts; attempt++) {
         try {
-            await Promise.all([transcriptQueue.flush(), insightQueue.flush()]);
+            await Promise.all([isLocal ? localTranscriptOutbox?.flush(sessionId, force) : undefined, insightQueue.flush()]);
             return true;
         } catch (error) {
             if (attempt + 1 < attempts) {
                 await new Promise((resolve) => globalThis.setTimeout(resolve, 250 * 2 ** attempt));
                 continue;
             }
-            addSystemError(error instanceof Error ? error.message : 'Unable to save realtime call data');
+            addSystemError(isLocal || !(error instanceof Error) ? 'Unable to save realtime call data' : error.message);
         }
     }
 
     return false;
 }
 
-const resolveApproval = (id: string, approve: boolean) => {
-    if (!copilotSession.approveMcpRequest(id, approve)) {
-        addSystemError('The tool approval could not be delivered. Wait for the copilot to reconnect, then try again.');
-        return;
+const resolveApproval = async (approval: ToolApprovalRequest, approve: boolean) => {
+    if (resolvingApprovalIds.value.has(approval.id)) return;
+    resolvingApprovalIds.value = new Set(resolvingApprovalIds.value).add(approval.id);
+    try {
+        if (approval.transport === 'recall') {
+            if (!approval.actionUrl) throw new Error('The Recall tool approval is missing its decision endpoint.');
+            await recallSession.decideMcpApproval(approval.actionUrl, approve);
+        } else if (!copilotSession.approveMcpRequest(approval.id, approve)) {
+            throw new Error('The tool approval could not be delivered. Wait for the copilot to reconnect, then try again.');
+        } else {
+            insightQueue.push({
+                insight_type: 'tool_approval',
+                tool_call_id: approval.id,
+                card_type: 'tool_approval',
+                approval_status: approve ? 'approved' : 'rejected',
+                data: {
+                    approval_request_id: approval.id,
+                    server_label: approval.serverLabel,
+                    tool_name: approval.name,
+                    arguments: approval.arguments,
+                },
+                captured_at: Date.now(),
+            });
+        }
+        realtimeStore.resolveApprovalRequest(approval.id);
+    } catch (error) {
+        addSystemError(error instanceof Error ? error.message : 'The tool approval could not be completed.');
+    } finally {
+        const remaining = new Set(resolvingApprovalIds.value);
+        remaining.delete(approval.id);
+        resolvingApprovalIds.value = remaining;
     }
-    realtimeStore.resolveApprovalRequest(id);
-    insightQueue.push({
-        insight_type: 'tool_approval',
-        tool_call_id: id,
-        card_type: 'tool_approval',
-        approval_status: approve ? 'approved' : 'rejected',
-        data: { approval_request_id: id },
-        captured_at: Date.now(),
-    });
 };
+
+function handleMcpEvent(event: McpLifecycleEvent): void {
+    realtimeStore.recordMcpEvent(event);
+    remoteToolStatus.value = mcpStatusMessage(event);
+
+    if (event.source === 'responses' && event.eventType === 'mcp.approval.requested' && event.approval?.actionUrl) {
+        realtimeStore.addApprovalRequest({
+            id: `recall-${event.approval.id ?? event.callId ?? event.id}`,
+            name: event.toolName ?? 'remote tool',
+            arguments: event.arguments ?? {},
+            serverLabel: event.serverLabel,
+            transport: 'recall',
+            actionUrl: event.approval.actionUrl,
+            approvalId: event.approval.id,
+            provenance: event.provenance,
+            timestamp: event.occurredAt,
+        });
+    }
+    if (
+        event.source === 'responses' &&
+        ['mcp.approval.resolved', 'mcp.approval.failed', 'mcp.approval.outcome_unknown'].includes(event.eventType) &&
+        event.approval?.id !== undefined
+    ) {
+        realtimeStore.resolveApprovalByBackendId(event.approval.id);
+    }
+}
+
+function mcpStatusMessage(event: McpLifecycleEvent): string {
+    if (event.status === 'outcome_unknown') return 'Tool outcome unknown - verify before retrying';
+    if (event.status === 'failed') return `${event.serverLabel ?? 'Remote tool'} failed`;
+    if (event.eventType === 'mcp.approval.requested') return 'Tool approval required';
+    if (event.eventType === 'mcp.call.running') return `Searching ${event.serverLabel ?? 'remote knowledge'}`;
+    if (event.eventType === 'mcp.call.completed') return `${event.serverLabel ?? 'Remote knowledge'} updated`;
+    if (event.eventType === 'mcp.tools.ready') return `${event.serverLabel ?? 'Remote'} tools ready`;
+    return 'Remote tools ready';
+}
+
+function formatMcpActivity(event: McpLifecycleEvent): string {
+    const target = [event.serverLabel, event.toolName].filter(Boolean).join(' · ') || 'Remote tools';
+    if (event.status === 'outcome_unknown') return `${target}: outcome unknown; verify externally before retrying`;
+    if (event.status === 'failed') return `${target}: ${event.error ?? 'request failed'}`;
+    if (event.eventType === 'mcp.approval.requested') return `${target}: approval required`;
+    if (event.eventType === 'mcp.call.running') return `${target}: searching`;
+    if (event.durationMs !== undefined) return `${target}: ${event.status} in ${event.durationMs} ms`;
+    return `${target}: ${event.status}`;
+}
+
+function formatProvenance(source: McpProvenance): string {
+    return provenanceLabel(source) ?? source.openaiItemId ?? 'Remote source';
+}
+
+function provenanceLabel(source?: McpProvenance): string | undefined {
+    if (!source) return undefined;
+    const label = [source.serverLabel, source.toolName].filter(Boolean).join(' · ');
+    return label || source.source;
+}
 
 const fetchTemplates = async () => {
     const { data } = await axios.get('/templates');

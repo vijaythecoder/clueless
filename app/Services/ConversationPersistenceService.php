@@ -100,16 +100,24 @@ class ConversationPersistenceService
         });
     }
 
-    public function persistInsights(ConversationSession $session, array $insights): void
+    /**
+     * @return array<int, ConversationInsight>
+     */
+    public function persistInsights(ConversationSession $session, array $insights): array
     {
-        $this->transactionWithRetry(function () use ($session, $insights) {
+        return $this->transactionWithRetry(function () use ($session, $insights): array {
             $this->lockSession($session);
+            $persisted = [];
 
             foreach ($insights as $data) {
-                $this->persistInsightLocked($session, $data);
+                $persisted[] = $this->persistInsightLocked($session, $data);
             }
 
             $this->refreshFinalizedMetricsLocked($session);
+
+            return collect($persisted)
+                ->map(fn (ConversationInsight $insight): ConversationInsight => $insight->fresh())
+                ->all();
         });
     }
 
@@ -161,6 +169,7 @@ class ConversationPersistenceService
                 ),
                 'final_sentiment' => $this->terminalValue($lockedSession, $data, 'final_sentiment', $isReplay),
                 'ai_summary' => $this->terminalValue($lockedSession, $data, 'ai_summary', $isReplay),
+                ...$this->latestServerCustomerIntelligence($lockedSession),
                 ...$this->metricAttributes($lockedSession),
             ]);
 
@@ -275,8 +284,27 @@ class ConversationPersistenceService
                 return $bySemanticKey;
             }
 
+            $superseded = $this->canonicalMatch($session, $attributes);
+
             try {
-                return ConversationInsight::create($attributes);
+                $insight = ConversationInsight::create([
+                    ...$attributes,
+                    'metadata' => [
+                        ...($attributes['metadata'] ?? []),
+                        ...($superseded ? ['supersedes_insight_id' => $superseded->id] : []),
+                    ],
+                ]);
+
+                if ($superseded) {
+                    $superseded->update([
+                        'metadata' => [
+                            ...($superseded->metadata ?? []),
+                            'superseded_by_insight_id' => $insight->id,
+                        ],
+                    ]);
+                }
+
+                return $insight;
             } catch (QueryException $exception) {
                 $winner = ConversationInsight::query()
                     ->where('session_id', $session->id)
@@ -298,13 +326,59 @@ class ConversationPersistenceService
         }
 
         if ($attributes['tool_call_id']) {
-            return ConversationInsight::updateOrCreate(
-                [
-                    'session_id' => $session->id,
-                    'tool_call_id' => $attributes['tool_call_id'],
-                ],
-                $attributes,
-            );
+            $existing = ConversationInsight::query()
+                ->where('session_id', $session->id)
+                ->where('tool_call_id', $attributes['tool_call_id'])
+                ->first();
+
+            if ($existing) {
+                $lineage = collect($existing->metadata ?? [])
+                    ->only(['supersedes_insight_id', 'superseded_by_insight_id'])
+                    ->all();
+                $existing->fill([
+                    ...$attributes,
+                    'metadata' => [
+                        ...($attributes['metadata'] ?? []),
+                        ...$lineage,
+                    ],
+                ])->save();
+
+                return $existing;
+            }
+
+            $superseded = $this->canonicalMatch($session, $attributes);
+
+            try {
+                $insight = ConversationInsight::create([
+                    ...$attributes,
+                    'metadata' => [
+                        ...($attributes['metadata'] ?? []),
+                        ...($superseded ? ['supersedes_insight_id' => $superseded->id] : []),
+                    ],
+                ]);
+            } catch (QueryException $exception) {
+                $winner = ConversationInsight::query()
+                    ->where('session_id', $session->id)
+                    ->where('tool_call_id', $attributes['tool_call_id'])
+                    ->first();
+
+                if ($winner) {
+                    return $winner;
+                }
+
+                throw $exception;
+            }
+
+            if ($superseded) {
+                $superseded->update([
+                    'metadata' => [
+                        ...($superseded->metadata ?? []),
+                        'superseded_by_insight_id' => $insight->id,
+                    ],
+                ]);
+            }
+
+            return $insight;
         }
 
         return ConversationInsight::create($attributes);
@@ -349,6 +423,139 @@ class ConversationPersistenceService
         ], JSON_THROW_ON_ERROR));
     }
 
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    private function canonicalMatch(
+        ConversationSession $session,
+        array $attributes,
+    ): ?ConversationInsight {
+        $cardType = $attributes['card_type'] ?? null;
+
+        if (! in_array($cardType, ['pain_point', 'discussion_topic', 'talk_track', 'customer_intelligence'], true)) {
+            return null;
+        }
+
+        $analysisDriver = $attributes['metadata']['analysis_driver'] ?? null;
+
+        $threshold = max(
+            0.0,
+            min(1.0, (float) config('openai.recall_analysis.semantic_similarity_threshold', 0.58)),
+        );
+
+        return ConversationInsight::query()
+            ->where('session_id', $session->id)
+            ->where('card_type', $cardType)
+            ->latest('captured_at')
+            ->latest('id')
+            ->limit(50)
+            ->get()
+            ->first(function (ConversationInsight $candidate) use ($analysisDriver, $attributes, $cardType, $threshold): bool {
+                if (is_int($candidate->metadata['superseded_by_insight_id'] ?? null)) {
+                    return false;
+                }
+
+                if (($candidate->metadata['analysis_driver'] ?? null) !== $analysisDriver) {
+                    return false;
+                }
+
+                return $this->canonicalSimilarity(
+                    $cardType,
+                    $candidate->data,
+                    $attributes['data'],
+                ) >= $threshold;
+            });
+    }
+
+    private function canonicalSimilarity(string $cardType, array $left, array $right): float
+    {
+        if ($cardType === 'customer_intelligence') {
+            return 1.0;
+        }
+
+        if ($cardType === 'talk_track') {
+            return max(
+                $this->tokenSimilarity(
+                    (string) ($left['text'] ?? ''),
+                    (string) ($right['text'] ?? ''),
+                ),
+                $this->tokenSimilarity(
+                    (string) ($left['reason'] ?? ''),
+                    (string) ($right['reason'] ?? ''),
+                ),
+            );
+        }
+
+        if ($cardType === 'discussion_topic') {
+            $nameScore = $this->tokenSimilarity(
+                (string) ($left['name'] ?? ''),
+                (string) ($right['name'] ?? ''),
+            );
+            $contextScore = $this->tokenSimilarity(
+                (string) ($left['context'] ?? ''),
+                (string) ($right['context'] ?? ''),
+            );
+
+            return max($nameScore, ($nameScore * 0.7) + ($contextScore * 0.3));
+        }
+
+        $textScore = $this->tokenSimilarity(
+            (string) ($left['text'] ?? ''),
+            (string) ($right['text'] ?? ''),
+        );
+        $leftCategory = $this->normalizedPhrase((string) ($left['category'] ?? ''));
+        $rightCategory = $this->normalizedPhrase((string) ($right['category'] ?? ''));
+
+        if ($leftCategory !== '' && $leftCategory === $rightCategory) {
+            return min(1.0, $textScore + 0.08);
+        }
+
+        return $textScore;
+    }
+
+    private function tokenSimilarity(string $left, string $right): float
+    {
+        $leftPhrase = $this->normalizedPhrase($left);
+        $rightPhrase = $this->normalizedPhrase($right);
+
+        if ($leftPhrase === '' || $rightPhrase === '') {
+            return 0.0;
+        }
+
+        if ($leftPhrase === $rightPhrase) {
+            return 1.0;
+        }
+
+        $stopWords = [
+            'a', 'an', 'and', 'are', 'as', 'at', 'be', 'because', 'for', 'from',
+            'has', 'have', 'in', 'is', 'it', 'of', 'on', 'or', 'that', 'the',
+            'their', 'they', 'this', 'to', 'was', 'were', 'with',
+        ];
+        $tokens = fn (string $phrase): array => collect(explode(' ', $phrase))
+            ->reject(fn (string $token): bool => in_array($token, $stopWords, true))
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+        $leftTokens = $tokens($leftPhrase);
+        $rightTokens = $tokens($rightPhrase);
+
+        if ($leftTokens === [] || $rightTokens === []) {
+            return 0.0;
+        }
+
+        $intersection = count(array_intersect($leftTokens, $rightTokens));
+
+        return (2 * $intersection) / (count($leftTokens) + count($rightTokens));
+    }
+
+    private function normalizedPhrase(string $value): string
+    {
+        $value = Str::lower(Str::squish($value));
+
+        return trim((string) preg_replace('/[^\pL\pN]+/u', ' ', $value));
+    }
+
     private function transactionWithRetry(callable $callback): mixed
     {
         for ($attempt = 1; $attempt <= self::TRANSACTION_ATTEMPTS; $attempt++) {
@@ -391,13 +598,19 @@ class ConversationPersistenceService
         array $legacyInsightTypes,
     ): int {
         return $session->insights()
-            ->where(function ($query) use ($modernCardTypes, $legacyInsightTypes) {
-                $query->whereIn('card_type', $modernCardTypes)
-                    ->orWhere(function ($query) use ($legacyInsightTypes) {
-                        $query->whereNull('card_type')
-                            ->whereIn('insight_type', $legacyInsightTypes);
-                    });
-            })
+            ->get()
+            ->filter(fn (ConversationInsight $insight): bool => ! is_int(
+                $insight->metadata['superseded_by_insight_id'] ?? null,
+            ))
+            ->filter(fn (ConversationInsight $insight): bool => in_array(
+                $insight->card_type,
+                $modernCardTypes,
+                true,
+            ) || ($insight->card_type === null && in_array(
+                $insight->insight_type,
+                $legacyInsightTypes,
+                true,
+            )))
             ->count();
     }
 
@@ -436,7 +649,48 @@ class ConversationPersistenceService
 
         ConversationSession::query()
             ->whereKey($session->id)
-            ->update($this->metricAttributes($session));
+            ->update([
+                ...$this->latestServerCustomerIntelligence($session),
+                ...$this->metricAttributes($session),
+            ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function latestServerCustomerIntelligence(ConversationSession $session): array
+    {
+        $insights = $session->insights()
+            ->where('card_type', 'customer_intelligence')
+            ->reorder('captured_at', 'desc')
+            ->orderByDesc('id')
+            ->get()
+            ->filter(fn (ConversationInsight $insight): bool => ($insight->metadata['analysis_driver'] ?? null) === 'responses'
+                && ! is_int($insight->metadata['superseded_by_insight_id'] ?? null)
+            );
+        $mapping = [
+            'final_intent' => 'intent',
+            'final_buying_stage' => 'buyingStage',
+            'final_engagement_level' => 'engagementLevel',
+            'final_sentiment' => 'sentiment',
+        ];
+        $attributes = [];
+
+        foreach ($mapping as $attribute => $dataKey) {
+            $value = $insights
+                ->map(fn (ConversationInsight $insight) => $insight->data[$dataKey] ?? null)
+                ->first(fn (mixed $candidate): bool => $candidate !== null);
+
+            if ($value === null) {
+                continue;
+            }
+
+            $attributes[$attribute] = $attribute === 'final_engagement_level'
+                ? max(0, min(100, (int) round((float) $value)))
+                : $value;
+        }
+
+        return $attributes;
     }
 
     private function lockSession(ConversationSession $session): void

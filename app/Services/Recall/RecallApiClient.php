@@ -25,8 +25,11 @@ final class RecallApiClient
         };
     }
 
-    /** @return array<string, mixed> */
-    public function create(MeetingCaptureStartData $data): array
+    /**
+     * @param  (Closure():void)|null  $onAcknowledged
+     * @return array<string, mixed>
+     */
+    public function create(MeetingCaptureStartData $data, ?Closure $onAcknowledged = null): array
     {
         try {
             $response = $this->withRateLimitRetries(
@@ -36,7 +39,20 @@ final class RecallApiClient
             return $this->recoverCreate($data->idempotencyKey);
         }
 
-        return $this->responseData($response);
+        if (! $response->successful()) {
+            return $response->serverError() && $response->status() !== 507
+                ? $this->recoverCreate($data->idempotencyKey)
+                : $this->responseData($response);
+        }
+
+        $bot = $response->json();
+        if (! is_array($bot) || ! is_string($bot['id'] ?? null) || $bot['id'] === '') {
+            return $this->recoverCreate($data->idempotencyKey);
+        }
+
+        $onAcknowledged?->__invoke();
+
+        return $bot;
     }
 
     /** @return array<string, mixed> */
@@ -84,7 +100,11 @@ final class RecallApiClient
     /** @return array<string, mixed> */
     private function recoverCreate(string $idempotencyKey): array
     {
-        $bots = $this->findByIdempotencyKey($idempotencyKey);
+        try {
+            $bots = $this->findByIdempotencyKey($idempotencyKey);
+        } catch (ConnectionException|RecallApiException) {
+            throw new AmbiguousRecallCreateException;
+        }
 
         if (count($bots) === 1) {
             return $bots[0];

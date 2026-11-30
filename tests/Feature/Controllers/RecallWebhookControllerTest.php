@@ -97,12 +97,17 @@ it('verifies the untouched body before decoding', function () {
     expect(ProviderEvent::count())->toBe(0);
 });
 
-it('persists valid events and returns 204', function () {
+it('persists valid events through the dedicated ingress listener and returns 204', function () {
+    Config::set('services.recall.ingress_only', true);
+    Config::set('services.recall.tunnel_host', 'recall-tunnel.test');
+
+    $this->post('/api/recall/webhooks')->assertUnauthorized();
     postRecallWebhook($this, 'transcript-final', 'wh_final_1')->assertNoContent();
 
     expect(ProviderEvent::count())->toBe(1)
         ->and(ConversationTranscript::count())->toBe(1)
-        ->and(MeetingAnalysisDelivery::count())->toBe(1);
+        ->and(ConversationTranscript::query()->sole()->analysis_state)->toBe('pending')
+        ->and(MeetingAnalysisDelivery::count())->toBe(0);
 });
 
 it('accepts legacy Svix signature headers', function () {
@@ -126,7 +131,8 @@ it('deduplicates webhook ids and semantic final retries', function () {
 
     expect(ProviderEvent::count())->toBe(2)
         ->and(ConversationTranscript::count())->toBe(1)
-        ->and(MeetingAnalysisDelivery::count())->toBe(1);
+        ->and(ConversationTranscript::query()->sole()->analysis_state)->toBe('pending')
+        ->and(MeetingAnalysisDelivery::count())->toBe(0);
 });
 
 it('uses the unique webhook winner and returns before applying a colliding payload', function () {
@@ -220,11 +226,13 @@ it('ignores empty finals with 204', function () {
         ->and(MeetingAnalysisDelivery::count())->toBe(0);
 });
 
-it('creates one analysis delivery per final', function () {
+it('leaves final transcript rows pending for coherent turn planning', function () {
     postRecallWebhook($this, 'transcript-final', 'wh_final_1')->assertNoContent();
     postRecallWebhook($this, 'transcript-final', 'wh_final_2')->assertNoContent();
 
-    expect(MeetingAnalysisDelivery::count())->toBe(1);
+    expect(ConversationTranscript::count())->toBe(1)
+        ->and(ConversationTranscript::query()->sole()->analysis_state)->toBe('pending')
+        ->and(MeetingAnalysisDelivery::count())->toBe(0);
 });
 
 it('maps lifecycle states', function () {
@@ -236,6 +244,53 @@ it('maps lifecycle states', function () {
 
     expect($this->capture->refresh()->status)->toBe(MeetingCaptureStatus::WaitingRoom);
 });
+
+it('keeps a stopping capture and its event feed in sync until Recall confirms exit', function (string $exitCode, MeetingCaptureStatus $status, ?string $stopFailure = null) {
+    $this->capture->update([
+        'status' => MeetingCaptureStatus::Stopping,
+        'failure_code' => $stopFailure,
+        'failure_message' => $stopFailure === null ? null : 'Recall capture request failed.',
+    ]);
+    $sendStatus = function (string $code, ?string $subCode = null): void {
+        $body = json_encode([
+            'event' => "bot.{$code}",
+            'data' => [
+                'bot' => ['id' => 'bot_test_123'],
+                'data' => ['code' => $code, 'sub_code' => $subCode, 'updated_at' => now()->toISOString()],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $this->call('POST', '/api/recall/webhooks', [], [], [], recallWebhookHeaders("wh_{$code}", $body, $this->signingKey), $body)
+            ->assertNoContent();
+    };
+
+    $sendStatus('recording_permission_denied', 'recording_permission_denied');
+    expect($this->capture->refresh()->status)->toBe(MeetingCaptureStatus::Stopping);
+
+    $sendStatus('in_call_recording');
+    expect($this->capture->refresh()->status)->toBe(MeetingCaptureStatus::Stopping)
+        ->and($this->capture->failure_code)->toBe($stopFailure)
+        ->and($this->capture->failure_message)->toBe($stopFailure === null ? null : 'Recall capture request failed.')
+        ->and($this->conversation->refresh()->ended_at)->toBeNull();
+
+    $this->getJson("/meeting-captures/{$this->capture->id}/events")
+        ->assertOk()
+        ->assertJsonPath('capture.status', 'stopping')
+        ->assertJsonPath('capture.failure_code', $stopFailure === null ? null : 'recall_bot_failed')
+        ->assertJsonPath('events.0.type', 'capture.status')
+        ->assertJsonPath('events.0.status', 'stopping')
+        ->assertJsonPath('events.1.type', 'capture.status')
+        ->assertJsonPath('events.1.status', 'stopping');
+
+    $sendStatus($exitCode);
+    expect($this->capture->refresh()->status)->toBe($status)
+        ->and(ProviderEvent::query()->latest('id')->firstOrFail()->payload['capture_status'])->toBe($status->value);
+})->with([
+    'call ended' => ['call_ended', MeetingCaptureStatus::Ended],
+    'bot done' => ['done', MeetingCaptureStatus::Ended],
+    'fatal bot failure' => ['fatal', MeetingCaptureStatus::Failed],
+    'existing stop failure' => ['call_ended', MeetingCaptureStatus::Ended, 'recall_http_500'],
+]);
 
 it('finalizes the linked conversation when Recall ends cleanly', function () {
     $this->capture->forceFill([

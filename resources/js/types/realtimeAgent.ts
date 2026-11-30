@@ -74,6 +74,7 @@ export interface Insight {
     category?: string;
     evidenceItemIds?: string[];
     toolCallId?: string;
+    canonicalKey?: string;
 }
 
 export interface KnowledgeCard {
@@ -83,6 +84,9 @@ export interface KnowledgeCard {
     source?: string;
     confidence?: number;
     timestamp: number;
+    toolCallId?: string;
+    provenance?: McpProvenance[];
+    kind?: 'conversation_context' | 'external_knowledge';
 }
 
 export interface TalkTrack {
@@ -91,6 +95,8 @@ export interface TalkTrack {
     reason?: string;
     priority: 'high' | 'medium' | 'low';
     timestamp: number;
+    toolCallId?: string;
+    canonicalKey?: string;
 }
 
 export interface Objection {
@@ -107,6 +113,64 @@ export interface ToolApprovalRequest {
     arguments: Record<string, unknown>;
     serverLabel?: string;
     timestamp: number;
+    transport?: 'realtime' | 'recall';
+    actionUrl?: string;
+    approvalId?: string;
+    provenance?: McpProvenance;
+}
+
+export interface McpProvenance {
+    source?: 'realtime' | 'responses' | string;
+    serverLabel?: string;
+    toolName?: string;
+    callId?: string;
+    status?: string;
+    analysisDeliveryId?: number;
+    openaiResponseId?: string;
+    openaiItemId?: string;
+    openaiModel?: string;
+    mcpToolConfigId?: string;
+    conversationSessionId?: number;
+    evidenceItemIds: string[];
+}
+
+export type McpLifecycleEventType =
+    | 'mcp.tools.loading'
+    | 'mcp.tools.ready'
+    | 'mcp.tools.failed'
+    | 'mcp.call.running'
+    | 'mcp.call.completed'
+    | 'mcp.call.failed'
+    | 'mcp.approval.requested'
+    | 'mcp.approval.resolved'
+    | 'mcp.approval.failed'
+    | 'mcp.approval.outcome_unknown';
+
+export type McpLifecycleStatus = 'loading' | 'ready' | 'running' | 'completed' | 'failed' | 'pending' | 'approved' | 'rejected' | 'outcome_unknown';
+
+export interface McpLifecycleEvent {
+    id: string;
+    eventType: McpLifecycleEventType;
+    status: McpLifecycleStatus;
+    source: 'realtime' | 'responses';
+    serverLabel?: string;
+    toolName?: string;
+    callId?: string;
+    itemId?: string;
+    responseId?: string;
+    arguments?: Record<string, unknown>;
+    output?: unknown;
+    error?: string;
+    provenance?: McpProvenance;
+    approval?: {
+        id?: string;
+        status: string;
+        actionUrl?: string;
+    };
+    occurredAt: number;
+    startedAt?: number;
+    completedAt?: number;
+    durationMs?: number;
 }
 
 export interface Topic {
@@ -118,6 +182,7 @@ export interface Topic {
     context?: string;
     evidenceItemIds?: string[];
     toolCallId?: string;
+    canonicalKey?: string;
 }
 
 export interface Commitment {

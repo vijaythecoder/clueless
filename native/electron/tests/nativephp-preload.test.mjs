@@ -39,8 +39,27 @@ async function loadPreload(invoke) {
     });
     await module.evaluate();
 
-    return { bridge: exposed.callLifecycle, ipcRenderer };
+    return { bridge: exposed.callLifecycle, journal: exposed.localTranscriptJournal, ipcRenderer };
 }
+
+test('preload exposes only the three transcript journal operations', async () => {
+    const invocations = [];
+    const { journal } = await loadPreload(async (...args) => {
+        invocations.push(args);
+    });
+    assert.deepEqual(Object.keys(journal), ['append', 'list', 'acknowledge']);
+
+    const transcript = { text: 'A finalized turn' };
+    await journal.append(42, transcript);
+    await journal.list();
+    await journal.acknowledge(['journal-id']);
+
+    assert.deepEqual(invocations, [
+        ['nativephp:local-transcript:append', 42, transcript],
+        ['nativephp:local-transcript:list'],
+        ['nativephp:local-transcript:acknowledge', ['journal-id']],
+    ]);
+});
 
 test('preload retains the active generation and binds it to normal release', async () => {
     const invocations = [];

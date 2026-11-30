@@ -56,6 +56,7 @@ interface Window {
         stop: () => Promise<{ stopped: boolean; wasRunning?: boolean }>;
         onPacket: (listener: (packet: SystemAudioPacket) => void) => () => void;
     };
+    localTranscriptJournal?: import('@/services/localTranscriptOutbox').LocalTranscriptJournal;
     callLifecycle?: {
         setBusy: (busy: boolean) => Promise<{ success: boolean; busy: boolean }>;
         completeClose: (request: LifecycleCloseRequest) => Promise<{ success: boolean }>;

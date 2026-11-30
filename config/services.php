@@ -47,7 +47,7 @@ return [
         'timeout' => (int) env('RECALL_TIMEOUT', 15),
         'webhook_tolerance_seconds' => (int) env('RECALL_WEBHOOK_TOLERANCE_SECONDS', 300),
         'webhook_max_bytes' => (int) env('RECALL_WEBHOOK_MAX_BYTES', 1048576),
-        'partial_transcripts' => (bool) env('RECALL_PARTIAL_TRANSCRIPTS', false),
+        'partial_transcripts' => (bool) env('RECALL_PARTIAL_TRANSCRIPTS', true),
         'analysis_lease_seconds' => (int) env('RECALL_ANALYSIS_LEASE_SECONDS', 30),
     ],
 

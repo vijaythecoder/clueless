@@ -7,6 +7,7 @@ use App\Data\MeetingCaptureStartData;
 use App\Enums\MeetingProvider;
 use App\Exceptions\AmbiguousRecallCreateException;
 use App\Exceptions\RecallApiException;
+use Closure;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 
@@ -19,12 +20,16 @@ final class RecallCaptureProvider implements MeetingCaptureProvider
         return MeetingProvider::Recall;
     }
 
-    /** @return array<string, mixed> */
-    public function start(MeetingCaptureStartData $data): array
+    /**
+     * @param  (Closure():bool)|null  $reserveCreate
+     * @param  (Closure():void)|null  $onAcknowledged
+     * @return array<string, mixed>
+     */
+    public function start(MeetingCaptureStartData $data, ?Closure $reserveCreate = null, ?Closure $onAcknowledged = null): array
     {
         try {
             return Cache::lock("recall-bot-create:{$data->idempotencyKey}", 30)
-                ->block(5, fn (): array => $this->startLocked($data));
+                ->block(5, fn (): array => $this->startLocked($data, $reserveCreate, $onAcknowledged));
         } catch (LockTimeoutException) {
             throw new RecallApiException(
                 'Recall bot creation is busy. Please retry.',
@@ -33,20 +38,31 @@ final class RecallCaptureProvider implements MeetingCaptureProvider
         }
     }
 
-    /** @return array<string, mixed> */
-    private function startLocked(MeetingCaptureStartData $data): array
+    /** @return array<string, mixed>|null */
+    public function findExisting(string $idempotencyKey): ?array
     {
-        $existingBots = $this->client->findByIdempotencyKey($data->idempotencyKey);
+        $bots = $this->client->findByIdempotencyKey($idempotencyKey);
 
-        if (count($existingBots) === 1) {
-            return $existingBots[0];
+        return match (count($bots)) {
+            0 => null,
+            1 => $bots[0],
+            default => throw new AmbiguousRecallCreateException(recoverable: false),
+        };
+    }
+
+    /** @return array<string, mixed> */
+    private function startLocked(MeetingCaptureStartData $data, ?Closure $reserveCreate, ?Closure $onAcknowledged): array
+    {
+        $existingBot = $this->findExisting($data->idempotencyKey);
+        if ($existingBot !== null) {
+            return $existingBot;
         }
 
-        if (count($existingBots) > 1) {
-            throw new AmbiguousRecallCreateException(recoverable: false);
+        if ($reserveCreate !== null && ! $reserveCreate()) {
+            throw new AmbiguousRecallCreateException;
         }
 
-        return $this->client->create($data);
+        return $this->client->create($data, $onAcknowledged);
     }
 
     public function stop(string $providerCaptureId): void

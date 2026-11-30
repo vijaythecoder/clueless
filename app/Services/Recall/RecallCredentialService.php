@@ -16,6 +16,23 @@ final class RecallCredentialService
         );
     }
 
+    public function fingerprint(): string
+    {
+        $appKey = config('app.key');
+        if (! is_string($appKey) || $appKey === '') {
+            throw new DomainException('Application key is not configured');
+        }
+
+        $credentials = json_encode([
+            // A new domain requires a direct provider acknowledgment, excluding earlier list-derived evidence.
+            'clueless:recall-credential-fingerprint:v2',
+            rtrim((string) config('services.recall.base_url'), '/'),
+            $this->apiKey(),
+        ], JSON_THROW_ON_ERROR);
+
+        return hash_hmac('sha256', $credentials, $appKey);
+    }
+
     public function webhookSecret(): string
     {
         return $this->requiredCredential(

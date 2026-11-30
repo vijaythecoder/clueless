@@ -54,7 +54,7 @@ describe('useCopilotSession', () => {
         vi.stubGlobal('WebSocket', FakeWebSocket);
     });
 
-    it('waits for the top-level MCP count before analyzing', async () => {
+    it('does not block local guidance while remote MCP tools are still loading', async () => {
         const socket = await connectSocket(1);
         const session = createSession();
         const connecting = session.connect();
@@ -63,7 +63,7 @@ describe('useCopilotSession', () => {
 
         const analysis = session.analyzeTurn('customer', 'We need pricing details', 'Pricing discussion');
         await sleep(400);
-        expect(socket.messagesOfType('response.create')).toHaveLength(0);
+        expect(socket.messagesOfType('response.create')).toHaveLength(1);
 
         socket.emit({ type: 'mcp_list_tools.completed', item_id: 'mcp-list-1' });
         await sleep(10);
@@ -108,6 +108,111 @@ describe('useCopilotSession', () => {
         });
         emitCompleted(socket, 'response-2');
         await analysis;
+        session.disconnect();
+    });
+
+    it('delivers MCP lifecycle timing and provenance and invalidates approvals on disconnect', async () => {
+        const socket = await connectSocket(1);
+        const onMcpEvent = vi.fn();
+        const onUiTool = vi.fn();
+        const onApproval = vi.fn();
+        const onApprovalStateReset = vi.fn();
+        const session = useCopilotSession({
+            onUiTool,
+            onApproval,
+            onApprovalStateReset,
+            onMcpEvent,
+            onStatus: vi.fn(),
+            onError: vi.fn(),
+        });
+        const connecting = session.connect();
+        globalThis.setTimeout(() => socket.emit({ type: 'session.created', session: { id: 'session-1' } }), 0);
+        await connecting;
+
+        const analysis = session.analyzeTurn('customer', 'What does enterprise pricing include?', 'Pricing');
+        await sleep(400);
+        emitResponseCreated(socket, 'response-1');
+        socket.emit({
+            type: 'response.mcp_call.in_progress',
+            response_id: 'response-1',
+            item_id: 'mcp-item-1',
+            server_label: 'savvy_intelligence',
+            name: 'search_knowledge',
+            call_id: 'mcp-call-1',
+        });
+        await sleep(2);
+        socket.emit({
+            type: 'response.output_item.done',
+            response_id: 'response-1',
+            item: {
+                id: 'mcp-item-1',
+                type: 'mcp_call',
+                server_label: 'savvy_intelligence',
+                name: 'search_knowledge',
+                call_id: 'mcp-call-1',
+                arguments: '{"query":"enterprise pricing"}',
+                output: '{"answer":"Annual agreement"}',
+                error: null,
+            },
+        });
+        socket.emit({
+            type: 'response.function_call_arguments.done',
+            response_id: 'response-1',
+            call_id: 'ui-call-1',
+            name: 'show_knowledge_card',
+            arguments: '{"title":"Pricing","content":"Annual agreement"}',
+        });
+        socket.emit({
+            type: 'response.done',
+            response: {
+                id: 'response-1',
+                status: 'completed',
+                metadata: { analysis_batch_id: currentAnalysisBatchId(socket) },
+                output: [],
+            },
+        });
+        await analysis;
+
+        expect(onMcpEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                eventType: 'mcp.call.completed',
+                serverLabel: 'savvy_intelligence',
+                toolName: 'search_knowledge',
+                arguments: { query: 'enterprise pricing' },
+                output: { answer: 'Annual agreement' },
+                startedAt: expect.any(Number),
+                completedAt: expect.any(Number),
+                durationMs: expect.any(Number),
+            }),
+        );
+        expect(onUiTool).toHaveBeenCalledWith(
+            'show_knowledge_card',
+            expect.any(Object),
+            'ui-call-1',
+            expect.objectContaining({
+                mcpProvenance: [
+                    expect.objectContaining({
+                        serverLabel: 'savvy_intelligence',
+                        toolName: 'search_knowledge',
+                        openaiItemId: 'mcp-item-1',
+                    }),
+                ],
+            }),
+        );
+
+        socket.emit({
+            type: 'conversation.item.done',
+            item: {
+                id: 'approval-1',
+                type: 'mcp_approval_request',
+                server_label: 'hubspot',
+                name: 'update_contact',
+                arguments: '{"contact_id":"123"}',
+            },
+        });
+        expect(onApproval).toHaveBeenCalledOnce();
+        socket.close();
+        expect(onApprovalStateReset).toHaveBeenCalledOnce();
         session.disconnect();
     });
 

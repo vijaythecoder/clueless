@@ -41,7 +41,13 @@ beforeEach(function () {
 it('creates a bot with exact low latency transcription and metadata payload', function () {
     Http::fake(['*' => Http::response(['id' => 'bot-123', 'status' => 'ready'], 201)]);
 
-    expect(($this->client)()->create($this->data))->toMatchArray(['id' => 'bot-123', 'status' => 'ready']);
+    $acknowledged = false;
+    $bot = ($this->client)()->create($this->data, function () use (&$acknowledged): void {
+        $acknowledged = true;
+    });
+
+    expect($bot)->toMatchArray(['id' => 'bot-123', 'status' => 'ready'])
+        ->and($acknowledged)->toBeTrue();
 
     Http::assertSent(function (Request $request) {
         return $request->method() === 'POST'
@@ -187,8 +193,14 @@ it('recovers a timed out create by metadata without a second post', function () 
         ]);
     });
 
-    expect(($this->client)()->create($this->data))->toMatchArray(['id' => 'bot-recovered'])
-        ->and($posts)->toBe(1);
+    $acknowledged = false;
+    $bot = ($this->client)()->create($this->data, function () use (&$acknowledged): void {
+        $acknowledged = true;
+    });
+
+    expect($bot)->toMatchArray(['id' => 'bot-recovered'])
+        ->and($posts)->toBe(1)
+        ->and($acknowledged)->toBeFalse();
 });
 
 it('throws a safe ambiguous exception when recovery finds no bot', function () {

@@ -8,6 +8,7 @@ import type {
     CustomerIntelligence,
     Insight,
     KnowledgeCard,
+    McpLifecycleEvent,
     Objection,
     TalkTrack,
     Template,
@@ -39,6 +40,8 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
             engagementLevel: 50,
             sentiment: 'neutral',
         } as CustomerIntelligence,
+        customerIntelligenceAuthority: 'default' as 'default' | 'local' | 'server' | 'mock',
+        customerIntelligenceUpdatedAt: 0,
         insights: [] as Insight[],
         topics: [] as Topic[],
         knowledgeCards: [] as KnowledgeCard[],
@@ -52,7 +55,9 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
         // Coaching
         coachingItems: [] as ContextualCoaching[],
         pendingApprovals: [] as ToolApprovalRequest[],
+        mcpEvents: [] as McpLifecycleEvent[],
         appliedUiToolCallIds: [] as string[],
+        knowledgeCardSequence: 0,
 
         // UI State
         coveredPoints: [] as number[],
@@ -91,6 +96,8 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
         sortedTopics: (state) => {
             return [...state.topics].sort((a, b) => b.mentions - a.mentions);
         },
+
+        finalCustomerIntelligence: (state): CustomerIntelligence => ({ ...state.customerIntelligence }),
     },
 
     actions: {
@@ -330,21 +337,36 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
                 category?: string;
                 severity: 'high' | 'medium' | 'low';
                 evidenceItemIds: string[];
+                canonicalKey?: string;
             },
         ): boolean {
             if (!this.rememberUiToolCall(callId)) {
                 return false;
             }
 
+            const text = input.text.trim();
+            const category = input.category?.trim() || undefined;
+            const canonicalKey = canonicalPainPointKey(text, category, input.canonicalKey);
+            const existingIndex = this.insights.findIndex(
+                (insight) =>
+                    insight.type === 'pain_point' &&
+                    (insight.canonicalKey === canonicalKey ||
+                        (category !== undefined && normalizedConcept(insight.category) === normalizedConcept(category)) ||
+                        conceptsOverlap(insight.text, text)),
+            );
+            const existing = existingIndex < 0 ? undefined : this.insights[existingIndex];
+            if (existingIndex >= 0) this.insights.splice(existingIndex, 1);
+
             this.insights.unshift({
-                id: `pain-point-${callId}`,
+                id: existing?.id ?? `pain-point-${callId}`,
                 type: 'pain_point',
-                text: input.text.trim(),
+                text,
                 importance: input.severity,
                 timestamp: Date.now(),
-                category: input.category?.trim() || undefined,
-                evidenceItemIds: [...input.evidenceItemIds],
+                category,
+                evidenceItemIds: uniqueStrings([...(existing?.evidenceItemIds ?? []), ...input.evidenceItemIds]),
                 toolCallId: callId,
+                canonicalKey,
             });
 
             return true;
@@ -357,21 +379,34 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
                 sentiment: 'positive' | 'negative' | 'neutral' | 'mixed';
                 context: string;
                 evidenceItemIds: string[];
+                canonicalKey?: string;
             },
         ): boolean {
             if (!this.rememberUiToolCall(callId)) {
                 return false;
             }
 
+            const name = input.name.trim();
+            const canonicalKey = canonicalTopicKey(name, input.canonicalKey);
+            const existingIndex = this.topics.findIndex(
+                (topic) =>
+                    topic.canonicalKey === canonicalKey ||
+                    normalizedConcept(topic.name) === normalizedConcept(name) ||
+                    conceptsOverlap(topic.name, name),
+            );
+            const existing = existingIndex < 0 ? undefined : this.topics[existingIndex];
+            if (existingIndex >= 0) this.topics.splice(existingIndex, 1);
+
             this.topics.unshift({
-                id: `topic-${callId}`,
-                name: input.name.trim(),
+                id: existing?.id ?? `topic-${callId}`,
+                name,
                 sentiment: input.sentiment,
-                mentions: 1,
+                mentions: (existing?.mentions ?? 0) + 1,
                 lastMentioned: Date.now(),
                 context: input.context.trim(),
-                evidenceItemIds: [...input.evidenceItemIds],
+                evidenceItemIds: uniqueStrings([...(existing?.evidenceItemIds ?? []), ...input.evidenceItemIds]),
                 toolCallId: callId,
+                canonicalKey,
             });
 
             return true;
@@ -391,12 +426,20 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
         },
 
         // Customer Intelligence Actions
-        updateCustomerIntelligence(updates: Partial<CustomerIntelligence>) {
+        updateCustomerIntelligence(updates: Partial<CustomerIntelligence>, source: 'local' | 'server' | 'mock' = 'local'): boolean {
+            if (this.customerIntelligenceAuthority === 'server' && source !== 'server') {
+                return false;
+            }
+
             this.intelligenceUpdating = true;
             Object.assign(this.customerIntelligence, updates);
+            this.customerIntelligenceAuthority = source;
+            this.customerIntelligenceUpdatedAt = Date.now();
             setTimeout(() => {
                 this.intelligenceUpdating = false;
             }, 500);
+
+            return true;
         },
 
         // Insight Actions
@@ -416,22 +459,62 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
         },
 
         showKnowledgeCard(card: Omit<KnowledgeCard, 'id' | 'timestamp'>) {
-            this.knowledgeCards.unshift({
-                id: `knowledge-${Date.now()}`,
+            const id = card.toolCallId ? `knowledge-${card.toolCallId}` : `knowledge-${Date.now()}-${++this.knowledgeCardSequence}`;
+            const existingIndex = this.knowledgeCards.findIndex((item) => item.id === id);
+            const existing = existingIndex < 0 ? undefined : this.knowledgeCards[existingIndex];
+            const provenance =
+                card.provenance?.filter((source) => source.openaiItemId || source.callId || source.serverLabel || source.toolName) ??
+                existing?.provenance ??
+                [];
+            const hasExternalKnowledge = provenance.length > 0;
+            const normalized = {
+                id,
                 timestamp: Date.now(),
                 ...card,
-            });
-            this.addKeyInsight('knowledge_card', card.title, 'medium');
+                kind: hasExternalKnowledge ? ('external_knowledge' as const) : ('conversation_context' as const),
+                source: hasExternalKnowledge ? provenanceLabel(provenance[0]) : 'Conversation context',
+                ...(hasExternalKnowledge ? { provenance } : { provenance: undefined }),
+            };
+            if (existingIndex >= 0) {
+                this.knowledgeCards.splice(existingIndex, 1, normalized);
+            } else {
+                this.knowledgeCards.unshift(normalized);
+                this.addKeyInsight('knowledge_card', card.title, 'medium');
+            }
             if (this.knowledgeCards.length > 12) this.knowledgeCards.pop();
         },
 
         suggestTalkTrack(track: Omit<TalkTrack, 'id' | 'timestamp'>) {
+            const canonicalKey = canonicalTalkTrackKey(track.text, track.reason, track.canonicalKey);
+            const existingIndex = this.talkTracks.findIndex(
+                (item) =>
+                    item.canonicalKey === canonicalKey ||
+                    conceptsOverlap(item.text, track.text) ||
+                    (track.reason !== undefined && item.reason !== undefined && conceptsOverlap(item.reason, track.reason)),
+            );
+            const existing = existingIndex < 0 ? undefined : this.talkTracks[existingIndex];
+            if (existingIndex >= 0) this.talkTracks.splice(existingIndex, 1);
+
             this.talkTracks.unshift({
-                id: `talk-${Date.now()}`,
+                id: existing?.id ?? `talk-${track.toolCallId ?? Date.now()}`,
                 timestamp: Date.now(),
                 ...track,
+                canonicalKey,
             });
-            this.addKeyInsight('talk_track', track.text, track.priority);
+
+            const insightIndex = this.insights.findIndex((insight) => insight.type === 'talk_track' && insight.canonicalKey === canonicalKey);
+            const insight = {
+                id: insightIndex >= 0 ? this.insights[insightIndex].id : `talk-track-insight-${track.toolCallId ?? Date.now()}`,
+                type: 'talk_track' as const,
+                text: track.text,
+                importance: track.priority,
+                timestamp: Date.now(),
+                toolCallId: track.toolCallId,
+                canonicalKey,
+            };
+            if (insightIndex >= 0) this.insights.splice(insightIndex, 1);
+            this.insights.unshift(insight);
+            if (this.insights.length > 20) this.insights.length = 20;
             if (this.talkTracks.length > 10) this.talkTracks.pop();
         },
 
@@ -541,6 +624,27 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
             this.pendingApprovals = this.pendingApprovals.filter((item) => item.id !== id);
         },
 
+        resolveApprovalByBackendId(approvalId: string) {
+            this.pendingApprovals = this.pendingApprovals.filter((item) => item.approvalId !== approvalId);
+        },
+
+        clearApprovalRequests(transport?: ToolApprovalRequest['transport']) {
+            this.pendingApprovals = transport ? this.pendingApprovals.filter((item) => item.transport !== transport) : [];
+        },
+
+        recordMcpEvent(event: McpLifecycleEvent) {
+            const existingIndex = this.mcpEvents.findIndex((item) => item.id === event.id && item.eventType === event.eventType);
+            if (existingIndex >= 0) {
+                this.mcpEvents.splice(existingIndex, 1);
+            }
+            this.mcpEvents.unshift(event);
+            if (this.mcpEvents.length > 100) this.mcpEvents.length = 100;
+        },
+
+        clearMcpEvents(source?: McpLifecycleEvent['source']) {
+            this.mcpEvents = source ? this.mcpEvents.filter((item) => item.source !== source) : [];
+        },
+
         // Reset Actions
         resetSession() {
             // Keep templates and selected template
@@ -561,6 +665,8 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
                 engagementLevel: 50,
                 sentiment: 'neutral',
             };
+            this.customerIntelligenceAuthority = 'default';
+            this.customerIntelligenceUpdatedAt = 0;
             this.insights = [];
             this.topics = [];
             this.knowledgeCards = [];
@@ -569,6 +675,7 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
             this.commitments = [];
             this.actionItems = [];
             this.pendingApprovals = [];
+            this.mcpEvents = [];
             this.appliedUiToolCallIds = [];
             this.conversationContext = '';
             this.lastCustomerMessage = '';
@@ -620,12 +727,15 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
             });
 
             // Update customer intelligence
-            this.updateCustomerIntelligence({
-                intent: 'evaluation',
-                buyingStage: 'Discovery',
-                engagementLevel: mockData.metrics.engagementScore,
-                sentiment: mockData.metrics.sentiment,
-            });
+            this.updateCustomerIntelligence(
+                {
+                    intent: 'evaluation',
+                    buyingStage: 'Discovery',
+                    engagementLevel: mockData.metrics.engagementScore,
+                    sentiment: mockData.metrics.sentiment,
+                },
+                'mock',
+            );
 
             // Add some topics
             this.trackDiscussionTopic('Integration Issues', 'negative', "Systems don't talk to each other");
@@ -688,12 +798,67 @@ export const useRealtimeAgentStore = defineStore('realtimeAgent', {
                         break;
 
                     case 'metrics':
-                        this.updateCustomerIntelligence({
-                            engagementLevel: Math.max(0, Math.min(100, update.data.engagementScore)),
-                        });
+                        this.updateCustomerIntelligence(
+                            {
+                                engagementLevel: Math.max(0, Math.min(100, update.data.engagementScore)),
+                            },
+                            'mock',
+                        );
                         break;
                 }
             });
         },
     },
 });
+
+function normalizedConcept(value?: string): string {
+    return (value ?? '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+}
+
+function conceptTokens(value: string): Set<string> {
+    const ignored = new Set(['a', 'an', 'and', 'are', 'for', 'in', 'is', 'of', 'on', 'the', 'to', 'we', 'with']);
+    return new Set(
+        normalizedConcept(value)
+            .split(' ')
+            .map((token) => (token.length > 4 && token.endsWith('s') ? token.slice(0, -1) : token))
+            .filter((token) => token.length > 2 && !ignored.has(token)),
+    );
+}
+
+function conceptsOverlap(left: string, right: string): boolean {
+    const leftTokens = conceptTokens(left);
+    const rightTokens = conceptTokens(right);
+    if (leftTokens.size === 0 || rightTokens.size === 0) return normalizedConcept(left) === normalizedConcept(right);
+
+    const shared = [...leftTokens].filter((token) => rightTokens.has(token)).length;
+    const union = new Set([...leftTokens, ...rightTokens]).size;
+
+    return shared >= 2 && shared / union >= 0.5;
+}
+
+function canonicalPainPointKey(text: string, category?: string, explicit?: string): string {
+    const requested = normalizedConcept(explicit);
+    if (requested) return `pain:${requested}`;
+    const normalizedCategory = normalizedConcept(category);
+    return normalizedCategory ? `pain-category:${normalizedCategory}` : `pain:${normalizedConcept(text)}`;
+}
+
+function canonicalTopicKey(name: string, explicit?: string): string {
+    return `topic:${normalizedConcept(explicit) || normalizedConcept(name)}`;
+}
+
+function canonicalTalkTrackKey(text: string, reason?: string, explicit?: string): string {
+    return `talk-track:${normalizedConcept(explicit) || normalizedConcept(reason) || normalizedConcept(text)}`;
+}
+
+function uniqueStrings(values: string[]): string[] {
+    return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
+function provenanceLabel(source: NonNullable<KnowledgeCard['provenance']>[number]): string {
+    const label = [source.serverLabel, source.toolName].filter(Boolean).join(' · ');
+    return label || 'External knowledge';
+}

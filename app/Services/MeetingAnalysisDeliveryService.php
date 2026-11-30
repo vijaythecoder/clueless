@@ -27,9 +27,9 @@ final class MeetingAnalysisDeliveryService
      *     counts: array{pending: int, processing: int, completed: int, failed: int}
      * }
      */
-    public function claim(MeetingCaptureSession $capture, int $throughCursor): array
+    public function claim(MeetingCaptureSession $capture, int $throughCursor, int $maxClaims = self::CLAIM_LIMIT): array
     {
-        return DB::transaction(function () use ($capture, $throughCursor): array {
+        return DB::transaction(function () use ($capture, $throughCursor, $maxClaims): array {
             $cutoff = now()->subSeconds((int) config('services.recall.analysis_lease_seconds', 30));
 
             $capture->analysisDeliveries()
@@ -127,6 +127,9 @@ final class MeetingAnalysisDeliveryService
 
                 if ($serialized !== null) {
                     $claimed[] = $serialized;
+                    if (count($claimed) === $maxClaims) {
+                        break;
+                    }
                 }
             }
 

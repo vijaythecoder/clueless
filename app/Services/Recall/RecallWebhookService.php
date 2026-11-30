@@ -3,13 +3,11 @@
 namespace App\Services\Recall;
 
 use App\Data\NormalizedProviderEvent;
-use App\Enums\AnalysisDeliveryStatus;
 use App\Enums\MeetingCaptureStatus;
 use App\Enums\MeetingProvider;
 use App\Enums\SalesRole;
 use App\Jobs\AnalyzeRecallCapture;
 use App\Models\ConversationTranscript;
-use App\Models\MeetingAnalysisDelivery;
 use App\Models\MeetingCaptureSession;
 use App\Models\MeetingParticipant;
 use App\Models\ProviderEvent;
@@ -97,20 +95,30 @@ final class RecallWebhookService
                     'meeting_participant_id' => $participant?->id,
                     'started_offset_ms' => $normalized->startOffsetMs,
                     'ended_offset_ms' => $normalized->endOffsetMs,
+                    'analysis_state' => 'pending',
                 ],
             );
 
             if ($transcript->wasRecentlyCreated) {
-                MeetingAnalysisDelivery::query()->firstOrCreate(
-                    ['conversation_transcript_id' => $transcript->id],
-                    [
-                        'meeting_capture_session_id' => $capture->id,
-                        'status' => AnalysisDeliveryStatus::Pending,
-                    ],
-                );
-
                 if (config('openai.recall_analysis.driver') === 'responses') {
-                    AnalyzeRecallCapture::dispatch($capture->id);
+                    $previousParticipantId = ConversationTranscript::query()
+                        ->where('meeting_capture_session_id', $capture->id)
+                        ->where('analysis_state', 'pending')
+                        ->whereKeyNot($transcript->id)
+                        ->where('order_index', '<', $transcript->order_index)
+                        ->orderByDesc('order_index')
+                        ->value('meeting_participant_id');
+                    $speakerBoundary = $previousParticipantId !== null
+                        && $transcript->meeting_participant_id !== null
+                        && (int) $previousParticipantId !== $transcript->meeting_participant_id;
+                    $dispatch = AnalyzeRecallCapture::dispatch($capture->id);
+
+                    if (! $speakerBoundary) {
+                        $dispatch->delay(now()->addSeconds(max(
+                            1,
+                            (int) config('openai.recall_analysis.debounce_seconds', 8),
+                        )));
+                    }
                 }
             }
 
@@ -170,6 +178,12 @@ final class RecallWebhookService
     ): array {
         $payload = $normalized->payload;
 
+        if ($this->shouldRetainStopping($capture, $normalized)) {
+            $payload['capture_status'] = $capture->status->value;
+            $payload['failure_code'] = null;
+            $payload['failure_message'] = null;
+        }
+
         if ($normalized->isEmptyFinal) {
             $payload['diagnostic'] = 'empty_final';
         }
@@ -191,7 +205,7 @@ final class RecallWebhookService
 
     private function applyLifecycle(MeetingCaptureSession $capture, NormalizedProviderEvent $normalized): void
     {
-        if ($normalized->captureStatus === null) {
+        if ($normalized->captureStatus === null || $this->shouldRetainStopping($capture, $normalized)) {
             return;
         }
 
@@ -227,7 +241,18 @@ final class RecallWebhookService
 
         if ($capture->status === MeetingCaptureStatus::Ended) {
             $this->conversationPersistenceService->finalizeFromCapture($capture);
+
+            if (config('openai.recall_analysis.driver') === 'responses') {
+                AnalyzeRecallCapture::dispatch($capture->id);
+            }
         }
+    }
+
+    private function shouldRetainStopping(MeetingCaptureSession $capture, NormalizedProviderEvent $normalized): bool
+    {
+        return $capture->status === MeetingCaptureStatus::Stopping
+            && $normalized->captureStatus !== null
+            && ! in_array($normalized->eventType, ['bot.call_ended', 'bot.done', 'bot.fatal'], true);
     }
 
     private function spokenAt(MeetingCaptureSession $capture, NormalizedProviderEvent $normalized): \DateTimeInterface

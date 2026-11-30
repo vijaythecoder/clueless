@@ -22,7 +22,7 @@ interface ConversationSession {
     final_buying_stage: string | null;
     final_engagement_level: number;
     final_sentiment: string | null;
-    total_transcripts: number;
+    transcripts_count: number;
     total_insights: number;
     total_topics: number;
     total_commitments: number;
@@ -161,7 +161,7 @@ const goToPage = (page: number) => {
                                             d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z"
                                         />
                                     </svg>
-                                    <span>{{ session.total_transcripts }} messages</span>
+                                    <span>{{ session.transcripts_count }} messages</span>
                                 </div>
                                 <div class="flex items-center gap-1">
                                     <svg class="h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">

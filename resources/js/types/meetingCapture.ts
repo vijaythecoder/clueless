@@ -1,3 +1,5 @@
+import type { McpProvenance } from '@/types/realtimeAgent';
+
 export type MeetingCaptureStatus = 'creating' | 'joining' | 'waiting_room' | 'active' | 'stopping' | 'ended' | 'failed';
 
 export type CaptureMode = 'local' | 'recall';
@@ -74,6 +76,7 @@ export interface MeetingCaptureLinksResponse {
     stop: string;
     claim_analysis: string;
     insights?: string;
+    mcp_events?: string;
 }
 
 export interface MeetingCaptureStartResponse {
@@ -174,6 +177,7 @@ export interface ServerCopilotUiTool {
         analysisDeliveryId?: number;
         evidenceItemIds: string[];
         evidenceItemDeliveryIds: Record<string, number>;
+        mcpProvenance?: McpProvenance[];
     };
 }
 
@@ -182,6 +186,42 @@ export interface MeetingInsightPageResponse {
     next_cursor: number;
     has_more: boolean;
     counts: AnalysisDeliveryCounts;
+}
+
+export interface MeetingMcpEventResponse {
+    id: number;
+    event_type: string;
+    server_label: string | null;
+    tool_name: string | null;
+    call_id: string | null;
+    arguments: Record<string, unknown> | null;
+    output: unknown;
+    error: unknown;
+    status: string;
+    provenance: Record<string, unknown> | null;
+    approval: {
+        id: string;
+        status: string;
+        action_url: string;
+    } | null;
+    occurred_at: string | null;
+}
+
+export interface MeetingMcpEventPageResponse {
+    events: MeetingMcpEventResponse[];
+    next_cursor: number;
+    has_more: boolean;
+}
+
+export interface MeetingMcpApprovalDecisionResponse {
+    approval: {
+        id: string;
+        status: string;
+        decision?: boolean | null;
+        decided_at?: string | null;
+    };
+    events: MeetingMcpEventResponse[];
+    ui_tools: ServerCopilotUiTool[];
 }
 
 export interface ParticipantAssignmentResponse {

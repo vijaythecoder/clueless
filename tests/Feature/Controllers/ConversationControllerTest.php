@@ -520,6 +520,47 @@ test('batch transcripts use upsert semantics on replay', function () {
         ->toBe('First final');
 });
 
+test('replayed Local turns appear once per stream in the original unfinished conversation', function () {
+    $timestamp = now()->timestamp * 1000;
+    $payload = [
+        'transcripts' => [
+            [
+                'speaker' => 'salesperson',
+                'source_stream' => 'salesperson',
+                'text' => 'Microphone turn',
+                'spoken_at' => $timestamp,
+                'openai_item_id' => 'shared-item',
+                'status' => 'final',
+                'group_id' => 'salesperson-shared-item',
+            ],
+            [
+                'speaker' => 'customer',
+                'source_stream' => 'customer',
+                'text' => 'Meeting audio turn',
+                'spoken_at' => $timestamp + 1,
+                'openai_item_id' => 'shared-item',
+                'status' => 'final',
+                'group_id' => 'customer-shared-item',
+            ],
+        ],
+    ];
+
+    $this->postJson("/conversations/{$this->session->id}/transcripts", $payload)->assertOk();
+    $nextSession = ConversationSession::factory()->create(['started_at' => now()->addMinute()]);
+    $this->postJson("/conversations/{$this->session->id}/transcripts", $payload)->assertOk();
+
+    expect($this->session->transcripts()->orderBy('order_index')->pluck('text')->all())
+        ->toBe(['Microphone turn', 'Meeting audio turn'])
+        ->and($nextSession->transcripts()->count())->toBe(0)
+        ->and($this->session->fresh()->ended_at)->toBeNull();
+
+    $this->get('/conversations')->assertInertia(fn ($page) => $page
+        ->where('sessions.data.0.id', $nextSession->id)
+        ->where('sessions.data.0.transcripts_count', 0)
+        ->where('sessions.data.1.id', $this->session->id)
+        ->where('sessions.data.1.transcripts_count', 2));
+});
+
 test('batch transcripts validates each transcript', function () {
     $transcripts = [
         [

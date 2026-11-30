@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createLocalTranscriptOutbox } from './local-transcript-outbox.js';
 
 const AUDIO_PACKET_CHANNEL = 'nativephp:system-audio:packet';
 const CALL_CLOSE_REQUEST_CHANNEL = 'nativephp:call-lifecycle:close-request';
@@ -40,7 +41,21 @@ function isTrustedDisplayMediaRequest(request) {
     }
 }
 
+function loopbackPage(rawUrl) {
+    try {
+        const url = new URL(rawUrl);
+        if (url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port) {
+            return url;
+        }
+    } catch {
+        return null;
+    }
+
+    return null;
+}
+
 export function createNativePhpExtension({
+    app,
     appPath,
     BrowserWindow,
     desktopCapturer,
@@ -56,6 +71,29 @@ export function createNativePhpExtension({
     const busyCallWindows = new Set();
     const callLifecycleStates = new WeakMap();
     let quitAttempt = null;
+    const transcriptWindows = new WeakSet();
+    let transcriptOrigin = null;
+    let transcriptJournal = null;
+
+    function requireTranscriptJournal(event) {
+        const window = windowForEvent(event);
+        if (
+            !transcriptWindows.has(window) ||
+            !event.senderFrame ||
+            event.senderFrame !== window.webContents.mainFrame ||
+            loopbackPage(event.senderFrame.url)?.origin !== transcriptOrigin
+        ) {
+            throw new Error('Local transcript journal access requires the app’s main copilot frame.');
+        }
+
+        if (transcriptJournal === null) {
+            // NativePHP development runs persist to a checkout-specific database.
+            const scope = process.env.NODE_ENV === 'development' ? `-${createHash('sha256').update(appPath).digest('hex')}` : '';
+            transcriptJournal = createLocalTranscriptOutbox(join(app.getPath('userData'), `local-transcript-outbox${scope}`));
+        }
+
+        return transcriptJournal;
+    }
 
     function validatePermission(permission) {
         if (!SUPPORTED_PERMISSIONS.has(permission)) {
@@ -321,6 +359,19 @@ export function createNativePhpExtension({
     }
 
     return {
+        beforeReady() {
+            // NativePHP chooses a free local port at launch. Bind the journal to the app window's initial origin.
+            app.on('browser-window-created', (_event, window) => {
+                window.webContents.once('did-navigate', (_navigation, rawUrl) => {
+                    const url = loopbackPage(rawUrl);
+                    if (url?.pathname !== '/realtime-agent' || url.searchParams.get('_windowId') !== 'main') return;
+
+                    transcriptOrigin ??= url.origin;
+                    if (url.origin === transcriptOrigin) transcriptWindows.add(window);
+                });
+            });
+        },
+
         async afterReady() {
             if (displayMediaHandlerInstalled) {
                 return;
@@ -380,6 +431,16 @@ export function createNativePhpExtension({
         },
 
         ipcHandlers: {
+            'nativephp:local-transcript:append': async (event, sessionId, transcript) => {
+                await requireTranscriptJournal(event).append(sessionId, transcript);
+            },
+
+            'nativephp:local-transcript:list': async (event) => requireTranscriptJournal(event).list(),
+
+            'nativephp:local-transcript:acknowledge': async (event, ids) => {
+                await requireTranscriptJournal(event).acknowledge(ids);
+            },
+
             'nativephp:permissions:check': async (_event, permission) => ({
                 success: true,
                 permission,

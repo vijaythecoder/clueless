@@ -251,6 +251,50 @@ describe('realtime agent store', () => {
         expect(store.pendingApprovals).toEqual([]);
     });
 
+    it('upserts durable MCP activity and provenance-backed knowledge cards', () => {
+        const store = useRealtimeAgentStore();
+        const lifecycle = {
+            id: 'responses-4',
+            eventType: 'mcp.call.completed' as const,
+            status: 'completed' as const,
+            source: 'responses' as const,
+            serverLabel: 'savvy_intelligence',
+            toolName: 'search_knowledge',
+            occurredAt: 100,
+        };
+
+        store.recordMcpEvent(lifecycle);
+        store.recordMcpEvent({ ...lifecycle, durationMs: 120 });
+        store.showKnowledgeCard({
+            title: 'Security',
+            content: 'SOC 2 Type II is available.',
+            toolCallId: 'ui-call-1',
+            provenance: [
+                {
+                    source: 'responses',
+                    serverLabel: 'savvy_intelligence',
+                    toolName: 'search_knowledge',
+                    openaiItemId: 'mcp-call-1',
+                    evidenceItemIds: ['item-1'],
+                },
+            ],
+        });
+        store.showKnowledgeCard({
+            title: 'Security updated',
+            content: 'SOC 2 Type II report is available under NDA.',
+            toolCallId: 'ui-call-1',
+        });
+
+        expect(store.mcpEvents).toEqual([expect.objectContaining({ durationMs: 120 })]);
+        expect(store.knowledgeCards).toHaveLength(1);
+        expect(store.knowledgeCards[0]).toMatchObject({
+            id: 'knowledge-ui-call-1',
+            title: 'Security updated',
+            kind: 'external_knowledge',
+            provenance: [expect.objectContaining({ serverLabel: 'savvy_intelligence' })],
+        });
+    });
+
     it('bounds live guidance collections for long calls', () => {
         const store = useRealtimeAgentStore();
 
@@ -328,7 +372,7 @@ describe('realtime agent store', () => {
         expect(store.appliedUiToolCallIds).toEqual(['call-pain-1', 'call-topic-1']);
     });
 
-    it('bounds processed tool ids without dropping applied cards', () => {
+    it('bounds processed tool ids while superseding one repeated canonical pain', () => {
         const store = useRealtimeAgentStore();
 
         for (let index = 0; index <= 2_000; index++) {
@@ -342,8 +386,8 @@ describe('realtime agent store', () => {
         expect(store.appliedUiToolCallIds).toHaveLength(2_000);
         expect(store.appliedUiToolCallIds[0]).toBe('call-1');
         expect(store.appliedUiToolCallIds.at(-1)).toBe('call-2000');
-        expect(store.insights).toHaveLength(2_001);
+        expect(store.insights).toHaveLength(1);
         expect(store.insights[0].toolCallId).toBe('call-2000');
-        expect(store.insights.at(-1)?.toolCallId).toBe('call-0');
+        expect(store.insights[0].evidenceItemIds).toHaveLength(2_001);
     });
 });

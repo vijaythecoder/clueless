@@ -4,6 +4,7 @@ use App\Http\Middleware\LimitRecallWebhookBody;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Route;
+use Symfony\Component\Process\Process;
 
 beforeEach(function () {
     Config::set('services.recall.ingress_only', false);
@@ -60,6 +61,26 @@ it('honors the process ingress only marker when cached config is false and host 
     }
 });
 
+it('registers the inherited dedicated ingress settings for the Artisan serve child', function () {
+    $process = new Process([PHP_BINARY, '-r', <<<'PHP'
+        require 'vendor/autoload.php';
+
+        $application = require 'bootstrap/app.php';
+        $application->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+        echo json_encode(Illuminate\Foundation\Console\ServeCommand::$passthroughVariables, JSON_THROW_ON_ERROR);
+        PHP], base_path(), [
+        'RECALL_INGRESS_ONLY' => 'true',
+        'DB_CONNECTION' => 'nativephp',
+        'APP_DEBUG' => 'false',
+    ]);
+
+    $process->mustRun();
+
+    expect(json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR))
+        ->toContain('RECALL_INGRESS_ONLY', 'DB_CONNECTION', 'APP_DEBUG');
+});
+
 it('ignores x forwarded host', function () {
     $this->withHeader('X-Forwarded-Host', 'recall-tunnel.test')
         ->get('http://clueless.test/recall-webhook-boundary-test')
@@ -69,6 +90,46 @@ it('ignores x forwarded host', function () {
 it('preserves local routes', function () {
     $this->get('http://localhost/recall-webhook-boundary-test')
         ->assertOk();
+});
+
+it('requires the running desktop session credential independently of the request host', function () {
+    $previousRunning = getenv('NATIVEPHP_RUNNING', true);
+    $previousSecret = getenv('NATIVEPHP_SECRET', true);
+
+    try {
+        Config::set('nativephp-internal.running', false);
+        Config::set('nativephp-internal.secret', 'previous-desktop-secret');
+        putenv('NATIVEPHP_RUNNING=true');
+        putenv('NATIVEPHP_SECRET=current-desktop-secret');
+
+        $this->get('http://localhost/recall-webhook-boundary-test')->assertNotFound();
+        $this->get('http://another-host.test/recall-webhook-boundary-test')->assertNotFound();
+        $this->post('http://recall-tunnel.test/api/recall/webhooks')->assertNotFound();
+
+        $this->get('http://127.0.0.1/recall-webhook-boundary-test', [
+            'X-NativePHP-Secret' => 'previous-desktop-secret',
+        ])->assertNotFound();
+
+        $this->get('http://127.0.0.1/recall-webhook-boundary-test', [
+            'X-NativePHP-Secret' => 'current-desktop-secret',
+        ])->assertOk();
+
+        $this->withUnencryptedCookie('_php_native', 'current-desktop-secret')
+            ->get('http://localhost/recall-webhook-boundary-test')
+            ->assertOk();
+
+        putenv('NATIVEPHP_SECRET');
+        $this->get('http://127.0.0.1/recall-webhook-boundary-test', [
+            'X-NativePHP-Secret' => 'previous-desktop-secret',
+        ])->assertNotFound();
+    } finally {
+        $previousRunning === false
+            ? putenv('NATIVEPHP_RUNNING')
+            : putenv('NATIVEPHP_RUNNING='.$previousRunning);
+        $previousSecret === false
+            ? putenv('NATIVEPHP_SECRET')
+            : putenv('NATIVEPHP_SECRET='.$previousSecret);
+    }
 });
 
 it('rejects content length above one mebibyte', function () {

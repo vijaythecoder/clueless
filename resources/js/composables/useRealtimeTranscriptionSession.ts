@@ -63,6 +63,7 @@ export function useRealtimeTranscriptionSession(options: Options) {
         const ready = waitForSessionReady(ws);
 
         ws.addEventListener('message', (event) => {
+            if (socket.value !== ws) return;
             const parsed = parseRealtimeEvent(event);
             if (!parsed) return;
 
@@ -109,10 +110,6 @@ export function useRealtimeTranscriptionSession(options: Options) {
         reconnectAttempts = 0;
         status.value = 'connected';
         flushAudioFrames();
-        if (needsReplayCommit && sentFrameCount === currentFrames.length) {
-            needsReplayCommit = false;
-            commit();
-        }
     };
 
     const appendPcm16 = (base64Audio: string) => {
@@ -123,14 +120,7 @@ export function useRealtimeTranscriptionSession(options: Options) {
             sentFrameCount = Math.max(0, sentFrameCount - 1);
         }
 
-        const ws = socket.value;
-        if (ws?.readyState === WebSocket.OPEN && status.value === 'connected' && ws.bufferedAmount < MAX_SOCKET_BUFFER_BYTES) {
-            sendAudio(ws, base64Audio);
-            sentFrameCount++;
-            return;
-        }
-
-        scheduleAudioFlush();
+        flushAudioFrames();
     };
 
     const commit = () => {
@@ -193,7 +183,7 @@ export function useRealtimeTranscriptionSession(options: Options) {
 
     const flushAudioFrames = () => {
         const ws = socket.value;
-        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        if (ws?.readyState !== WebSocket.OPEN || status.value !== 'connected') return;
 
         while (sentFrameCount < currentFrames.length && ws.bufferedAmount < MAX_SOCKET_BUFFER_BYTES) {
             sendAudio(ws, currentFrames[sentFrameCount++]);
@@ -201,7 +191,7 @@ export function useRealtimeTranscriptionSession(options: Options) {
 
         if (sentFrameCount < currentFrames.length) {
             scheduleAudioFlush();
-        } else if (needsReplayCommit && status.value === 'connected') {
+        } else if (needsReplayCommit) {
             needsReplayCommit = false;
             commit();
         }

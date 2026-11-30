@@ -21,15 +21,23 @@ class MeetingCaptureSession extends Model
         'status',
         'meeting_url_hash',
         'idempotency_key',
+        'recall_credential_fingerprint',
+        'recall_create_reserved',
         'failure_code',
         'failure_message',
         'started_at',
         'ended_at',
     ];
 
+    protected $hidden = [
+        'recall_credential_fingerprint',
+        'recall_create_reserved',
+    ];
+
     protected $casts = [
         'provider' => MeetingProvider::class,
         'status' => MeetingCaptureStatus::class,
+        'recall_create_reserved' => 'boolean',
         'started_at' => 'datetime',
         'ended_at' => 'datetime',
     ];
@@ -52,5 +60,15 @@ class MeetingCaptureSession extends Model
     public function analysisDeliveries(): HasMany
     {
         return $this->hasMany(MeetingAnalysisDelivery::class);
+    }
+
+    public function mcpEvents(): HasMany
+    {
+        return $this->hasMany(McpEvent::class);
+    }
+
+    public function mcpApprovals(): HasMany
+    {
+        return $this->hasMany(McpToolApproval::class);
     }
 }

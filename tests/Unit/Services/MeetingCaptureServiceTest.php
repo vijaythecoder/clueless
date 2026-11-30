@@ -33,6 +33,7 @@ beforeEach(function () {
     $this->delayedBotKey = null;
     $this->delayedBotAfterLookup = PHP_INT_MAX;
     $this->createConnectionFails = false;
+    $this->createAttempts = 0;
     $this->leaveOutcomes = [];
     $this->leaveAttempts = 0;
 
@@ -62,6 +63,7 @@ beforeEach(function () {
             return Http::response([], $outcome);
         }
 
+        $this->createAttempts++;
         if ($this->createConnectionFails) {
             throw new ConnectionException('connection timed out');
         }
@@ -215,10 +217,10 @@ it('rejects a different URL for an ambiguous recoverable capture before HTTP', f
     $this->fail('Expected an idempotency URL conflict.');
 });
 
-it('recovers a delayed bot on a later repeated start', function () {
+it('only looks for an unconfirmed bot on repeated starts until it appears', function () {
     $key = '0198270c-c0de-7000-8000-000000000097';
     $this->delayedBotKey = $key;
-    $this->delayedBotAfterLookup = 3;
+    $this->delayedBotAfterLookup = 4;
     $this->createConnectionFails = true;
 
     expect(fn () => $this->service->startRecall(
@@ -233,7 +235,17 @@ it('recovers a delayed bot on a later repeated start', function () {
 
     expect($capture->status)->toBe(MeetingCaptureStatus::Creating)
         ->and($capture->failure_code)->toBe('recall_create_ambiguous')
-        ->and($this->lookupCount)->toBe(2);
+        ->and($this->lookupCount)->toBe(2)
+        ->and($this->createAttempts)->toBe(1);
+
+    expect(fn () => app(MeetingCaptureService::class)->startRecall(
+        $this->conversation,
+        'https://teams.microsoft.com/l/meetup-join/delayed',
+        $key,
+    ))->toThrow(AmbiguousRecallCreateException::class);
+
+    expect($this->lookupCount)->toBe(3)
+        ->and($this->createAttempts)->toBe(1);
 
     $recovered = $this->service->startRecall(
         $this->conversation,
@@ -243,7 +255,9 @@ it('recovers a delayed bot on a later repeated start', function () {
 
     expect($recovered->provider_bot_id)->toBe('bot-delayed')
         ->and($recovered->status)->toBe(MeetingCaptureStatus::Joining)
-        ->and($this->lookupCount)->toBe(3);
+        ->and($recovered->failure_code)->toBeNull()
+        ->and($this->lookupCount)->toBe(4)
+        ->and($this->createAttempts)->toBe(1);
 });
 
 it('keeps a create lock timeout nonterminal for retry', function () {

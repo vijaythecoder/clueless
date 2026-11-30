@@ -9,6 +9,7 @@ use App\Models\MeetingAnalysisDelivery;
 use App\Models\MeetingCaptureSession;
 use App\Models\MeetingParticipant;
 use App\Models\ProviderEvent;
+use App\Services\RecallAnalysisTurnPlanner;
 use Illuminate\Support\Facades\Config;
 
 beforeEach(function () {
@@ -189,7 +190,10 @@ it('upserts duplicate provider item ids without a server error', function () {
             ->count())->toBe(1)
         ->and(MeetingAnalysisDelivery::query()
             ->where('meeting_capture_session_id', $this->task11Capture->id)
-            ->count())->toBe(1);
+            ->count())->toBe(0)
+        ->and(ConversationTranscript::query()
+            ->where('meeting_capture_session_id', $this->task11Capture->id)
+            ->value('analysis_state'))->toBe('pending');
 });
 
 it('orders Recall history by provider event cursor', function () {
@@ -206,6 +210,11 @@ it('orders Recall history by provider event cursor', function () {
 it('returns persisted named turns and evidence-backed Recall insights', function () {
     $state = task11PersistNamedTurns($this);
     $throughCursor = ProviderEvent::query()->max('id');
+    app(RecallAnalysisTurnPlanner::class)->plan(
+        $this->task11Capture,
+        $throughCursor,
+        true,
+    );
     $claim = $this->postJson(
         "/meeting-captures/{$this->task11Capture->id}/analysis-deliveries/claim",
         ['through_cursor' => $throughCursor],

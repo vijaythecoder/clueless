@@ -35,6 +35,7 @@ final class RecallCopilotInsightFeed
         $responseInsights = $page
             ->filter(fn (ConversationInsight $insight): bool => ($insight->metadata['analysis_driver'] ?? null) === 'responses'
                 && is_int($insight->metadata['analysis_delivery_id'] ?? null)
+                && ! is_int($insight->metadata['superseded_by_insight_id'] ?? null)
             )
             ->values();
         $deliveryIds = $responseInsights
