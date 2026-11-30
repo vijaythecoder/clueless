@@ -178,6 +178,12 @@ final class RecallWebhookService
     ): array {
         $payload = $normalized->payload;
 
+        if ($this->shouldRetainStopping($capture, $normalized)) {
+            $payload['capture_status'] = $capture->status->value;
+            $payload['failure_code'] = $capture->failure_code;
+            $payload['failure_message'] = $capture->failure_message;
+        }
+
         if ($normalized->isEmptyFinal) {
             $payload['diagnostic'] = 'empty_final';
         }
@@ -199,7 +205,7 @@ final class RecallWebhookService
 
     private function applyLifecycle(MeetingCaptureSession $capture, NormalizedProviderEvent $normalized): void
     {
-        if ($normalized->captureStatus === null) {
+        if ($normalized->captureStatus === null || $this->shouldRetainStopping($capture, $normalized)) {
             return;
         }
 
@@ -240,6 +246,13 @@ final class RecallWebhookService
                 AnalyzeRecallCapture::dispatch($capture->id);
             }
         }
+    }
+
+    private function shouldRetainStopping(MeetingCaptureSession $capture, NormalizedProviderEvent $normalized): bool
+    {
+        return $capture->status === MeetingCaptureStatus::Stopping
+            && $normalized->captureStatus !== null
+            && ! in_array($normalized->eventType, ['bot.call_ended', 'bot.done', 'bot.fatal'], true);
     }
 
     private function spokenAt(MeetingCaptureSession $capture, NormalizedProviderEvent $normalized): \DateTimeInterface

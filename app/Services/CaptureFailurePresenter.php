@@ -48,6 +48,7 @@ final class CaptureFailurePresenter
             'recall_create_ambiguous' => 'Clueless is waiting for Recall to confirm the bot. Retry the same meeting to check again.',
             'recall_create_busy' => 'Clueless is already starting the bot. Retry the same meeting to check again.',
             'recall_capture_stopping' => 'The previous Teams capture is still stopping. Wait for the bot to leave and try again.',
+            'recall_capture_unverified' => 'Recall could not verify the previous bot. Check the original Recall account and region, or use Local capture.',
             'recall_rate_limited' => 'Recall is temporarily rate limited.',
             'recall_capacity_unavailable' => 'Recall capture capacity is unavailable.',
             'recall_authentication_failed' => 'Recall authentication failed.',

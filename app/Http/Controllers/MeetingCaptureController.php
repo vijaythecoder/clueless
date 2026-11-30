@@ -144,6 +144,7 @@ final class MeetingCaptureController extends Controller
             'recall_create_ambiguous',
             'recall_create_busy',
             'recall_capture_stopping',
+            'recall_capture_unverified',
             'recall_rate_limited',
             'recall_capacity_unavailable',
             'recall_authentication_failed',

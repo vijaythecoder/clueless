@@ -245,6 +245,45 @@ it('maps lifecycle states', function () {
     expect($this->capture->refresh()->status)->toBe(MeetingCaptureStatus::WaitingRoom);
 });
 
+it('keeps a stopping capture and its event feed in sync until Recall confirms exit', function (string $exitCode, MeetingCaptureStatus $status) {
+    $this->capture->update(['status' => MeetingCaptureStatus::Stopping]);
+    $sendStatus = function (string $code, ?string $subCode = null): void {
+        $body = json_encode([
+            'event' => "bot.{$code}",
+            'data' => [
+                'bot' => ['id' => 'bot_test_123'],
+                'data' => ['code' => $code, 'sub_code' => $subCode, 'updated_at' => now()->toISOString()],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $this->call('POST', '/api/recall/webhooks', [], [], [], recallWebhookHeaders("wh_{$code}", $body, $this->signingKey), $body)
+            ->assertNoContent();
+    };
+
+    $sendStatus('recording_permission_denied', 'recording_permission_denied');
+    expect($this->capture->refresh()->status)->toBe(MeetingCaptureStatus::Stopping);
+
+    $sendStatus('in_call_recording');
+    expect($this->capture->refresh()->status)->toBe(MeetingCaptureStatus::Stopping)
+        ->and($this->conversation->refresh()->ended_at)->toBeNull();
+
+    $this->getJson("/meeting-captures/{$this->capture->id}/events")
+        ->assertOk()
+        ->assertJsonPath('capture.status', 'stopping')
+        ->assertJsonPath('events.0.type', 'capture.status')
+        ->assertJsonPath('events.0.status', 'stopping')
+        ->assertJsonPath('events.1.type', 'capture.status')
+        ->assertJsonPath('events.1.status', 'stopping');
+
+    $sendStatus($exitCode);
+    expect($this->capture->refresh()->status)->toBe($status)
+        ->and(ProviderEvent::query()->latest('id')->firstOrFail()->payload['capture_status'])->toBe($status->value);
+})->with([
+    'call ended' => ['call_ended', MeetingCaptureStatus::Ended],
+    'bot done' => ['done', MeetingCaptureStatus::Ended],
+    'fatal bot failure' => ['fatal', MeetingCaptureStatus::Failed],
+]);
+
 it('finalizes the linked conversation when Recall ends cleanly', function () {
     $this->capture->forceFill([
         'status' => MeetingCaptureStatus::Active,

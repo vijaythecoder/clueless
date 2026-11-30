@@ -37,17 +37,24 @@ final class RecallCaptureProvider implements MeetingCaptureProvider
         }
     }
 
+    /** @return array<string, mixed>|null */
+    public function findExisting(string $idempotencyKey): ?array
+    {
+        $bots = $this->client->findByIdempotencyKey($idempotencyKey);
+
+        return match (count($bots)) {
+            0 => null,
+            1 => $bots[0],
+            default => throw new AmbiguousRecallCreateException(recoverable: false),
+        };
+    }
+
     /** @return array<string, mixed> */
     private function startLocked(MeetingCaptureStartData $data, ?Closure $reserveCreate): array
     {
-        $existingBots = $this->client->findByIdempotencyKey($data->idempotencyKey);
-
-        if (count($existingBots) === 1) {
-            return $existingBots[0];
-        }
-
-        if (count($existingBots) > 1) {
-            throw new AmbiguousRecallCreateException(recoverable: false);
+        $existingBot = $this->findExisting($data->idempotencyKey);
+        if ($existingBot !== null) {
+            return $existingBot;
         }
 
         if ($reserveCreate !== null && ! $reserveCreate()) {

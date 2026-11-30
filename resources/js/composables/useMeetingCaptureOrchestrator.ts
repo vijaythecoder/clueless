@@ -193,7 +193,9 @@ export function useMeetingCaptureOrchestrator(dependencies: MeetingCaptureOrches
                 const recoveringStart =
                     failure?.code === 'recall_create_ambiguous' ||
                     failure?.code === 'recall_create_busy' ||
-                    failure?.code === 'recall_capture_stopping';
+                    failure?.code === 'recall_capture_stopping' ||
+                    failure?.code === 'recall_capture_unverified' ||
+                    failure?.code === 'recall_authentication_failed';
                 error.value = recoveringStart && typeof failure.message === 'string' ? failure.message : 'Unable to start Teams capture.';
             }
 
