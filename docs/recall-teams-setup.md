@@ -130,10 +130,10 @@ Start a second Laravel process from the same checkout and environment. In deskto
 
 ```bash
 php artisan config:clear
-APP_DEBUG=false DB_CONNECTION=nativephp RECALL_INGRESS_ONLY=true php artisan serve --host=127.0.0.1 --port=8101
+APP_DEBUG=false DB_CONNECTION=nativephp RECALL_INGRESS_ONLY=true php artisan serve --host=127.0.0.1 --port=8101 --no-reload
 ```
 
-`RECALL_INGRESS_ONLY=true` is read directly from the ingress process environment, so it remains authoritative even if Laravel configuration was previously cached. The ingress middleware denies every request except the exact method and path:
+`RECALL_INGRESS_ONLY=true` is forwarded to the HTTP worker and read from the process environment, including when Laravel uses cached configuration. The ingress middleware denies every request except the exact method and path:
 
 ```text
 POST /api/recall/webhooks

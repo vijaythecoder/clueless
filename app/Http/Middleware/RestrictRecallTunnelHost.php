@@ -31,6 +31,7 @@ final class RestrictRecallTunnelHost
 
     private function isIngressOnly(): bool
     {
+        // Trust the worker's inherited environment instead of request-level SAPI variables.
         return filter_var(getenv('RECALL_INGRESS_ONLY', true), FILTER_VALIDATE_BOOLEAN)
             || (bool) config('services.recall.ingress_only', false);
     }

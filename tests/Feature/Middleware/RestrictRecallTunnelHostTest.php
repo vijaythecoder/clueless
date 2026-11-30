@@ -4,6 +4,7 @@ use App\Http\Middleware\LimitRecallWebhookBody;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Route;
+use Symfony\Component\Process\Process;
 
 beforeEach(function () {
     Config::set('services.recall.ingress_only', false);
@@ -58,6 +59,26 @@ it('honors the process ingress only marker when cached config is false and host 
             ? putenv('RECALL_INGRESS_ONLY')
             : putenv('RECALL_INGRESS_ONLY='.$previousIngressOnly);
     }
+});
+
+it('registers the inherited dedicated ingress settings for the Artisan serve child', function () {
+    $process = new Process([PHP_BINARY, '-r', <<<'PHP'
+        require 'vendor/autoload.php';
+
+        $application = require 'bootstrap/app.php';
+        $application->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+        echo json_encode(Illuminate\Foundation\Console\ServeCommand::$passthroughVariables, JSON_THROW_ON_ERROR);
+        PHP], base_path(), [
+        'RECALL_INGRESS_ONLY' => 'true',
+        'DB_CONNECTION' => 'nativephp',
+        'APP_DEBUG' => 'false',
+    ]);
+
+    $process->mustRun();
+
+    expect(json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR))
+        ->toContain('RECALL_INGRESS_ONLY', 'DB_CONNECTION', 'APP_DEBUG');
 });
 
 it('ignores x forwarded host', function () {
