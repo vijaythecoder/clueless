@@ -7,15 +7,19 @@ use App\Enums\MeetingCaptureStatus;
 use App\Enums\MeetingProvider;
 use App\Exceptions\AmbiguousRecallCreateException;
 use App\Exceptions\RecallApiException;
+use App\Jobs\AnalyzeRecallCapture;
 use App\Models\ConversationSession;
 use App\Models\MeetingCaptureSession;
 use App\Rules\TeamsMeetingUrl;
 use App\Services\Recall\RecallCaptureProvider;
 use App\Services\Recall\RecallCredentialService;
+use Carbon\Exceptions\InvalidFormatException;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Throwable;
@@ -27,6 +31,7 @@ final class MeetingCaptureService
     public function __construct(
         private readonly RecallCredentialService $credentials,
         private readonly RecallCaptureProvider $recallProvider,
+        private readonly ConversationPersistenceService $conversationPersistence,
     ) {}
 
     /**
@@ -47,14 +52,16 @@ final class MeetingCaptureService
             ? $this->canonicalMeetingUrl($attributes['meeting_url'] ?? null)
             : null;
         $meetingUrlHash = $meetingUrl === null ? null : hash('sha256', $meetingUrl);
-        $reserve = fn (): array => $this->findOrCreateConversationCapture($attributes, $provider, $meetingUrlHash);
+        [$capture, $created] = $this->reserveConversationCapture($attributes, $provider, $meetingUrlHash);
 
-        try {
-            [$capture, $created] = $meetingUrlHash === null
-                ? $reserve()
-                : Cache::lock("recall-meeting-capture:{$meetingUrlHash}", 30)->block(5, $reserve);
-        } catch (LockTimeoutException) {
-            throw new RecallApiException('Recall bot creation is busy. Please retry.', 'recall_create_busy');
+        // A fresh request may reuse the link of a call whose final webhook never arrived.
+        if ($capture->status === MeetingCaptureStatus::Stopping && $capture->idempotency_key !== $attributes['idempotency_key']) {
+            $this->reconcileStoppingRecallCapture($capture);
+            [$capture, $created] = $this->reserveConversationCapture($attributes, $provider, $meetingUrlHash);
+
+            if ($capture->status === MeetingCaptureStatus::Stopping && $capture->idempotency_key !== $attributes['idempotency_key']) {
+                throw $this->recallCaptureStopping();
+            }
         }
 
         // Provider requests happen after releasing the meeting lock. They use the original capture's key.
@@ -63,6 +70,86 @@ final class MeetingCaptureService
             : $this->resumeExistingCapture($capture, $provider, $meetingUrl);
 
         return ['capture' => $capture, 'created' => $created];
+    }
+
+    /** @return array{MeetingCaptureSession, bool} */
+    private function reserveConversationCapture(array $attributes, MeetingProvider $provider, ?string $meetingUrlHash): array
+    {
+        $reserve = fn (): array => $this->findOrCreateConversationCapture($attributes, $provider, $meetingUrlHash);
+
+        try {
+            return $meetingUrlHash === null
+                ? $reserve()
+                : Cache::lock("recall-meeting-capture:{$meetingUrlHash}", 30)->block(5, $reserve);
+        } catch (LockTimeoutException) {
+            throw new RecallApiException('Recall bot creation is busy. Please retry.', 'recall_create_busy');
+        }
+    }
+
+    private function reconcileStoppingRecallCapture(MeetingCaptureSession $capture): void
+    {
+        $capture->refresh();
+        if ($this->isTerminal($capture->status)) {
+            return;
+        }
+
+        if ($capture->provider_bot_id === null) {
+            throw $this->recallCaptureStopping();
+        }
+
+        try {
+            $bot = $this->recallProvider->retrieve($capture->provider_bot_id);
+        } catch (ConnectionException|RecallApiException) {
+            $bot = [];
+        }
+
+        $changes = collect($bot['status_changes'] ?? []);
+        $terminalChange = $changes->firstWhere('code', 'fatal')
+            ?? $changes->firstWhere('code', 'call_ended')
+            ?? $changes->firstWhere('code', 'done');
+        $code = $terminalChange['code'] ?? null;
+        if ($code === null) {
+            if ($this->isTerminal($capture->refresh()->status)) {
+                return;
+            }
+
+            throw $this->recallCaptureStopping();
+        }
+
+        $reportedAt = $terminalChange['created_at'] ?? null;
+        try {
+            $endedAt = is_string($reportedAt) ? Date::parse($reportedAt) : now();
+        } catch (InvalidFormatException) {
+            $endedAt = now();
+        }
+        $status = $this->mapStatus($code, MeetingCaptureStatus::Stopping);
+        $failure = $this->terminalCreateFailure($code);
+
+        DB::transaction(function () use ($capture, $status, $endedAt, $failure): void {
+            $changed = MeetingCaptureSession::query()
+                ->whereKey($capture->id)
+                ->where('provider_bot_id', $capture->provider_bot_id)
+                ->whereNotIn('status', [MeetingCaptureStatus::Ended->value, MeetingCaptureStatus::Failed->value])
+                ->update([
+                    'status' => $status->value,
+                    'ended_at' => $endedAt,
+                    'failure_code' => $failure['code'] ?? null,
+                    'failure_message' => $failure['message'] ?? null,
+                ]);
+
+            if ($changed === 1 && $status === MeetingCaptureStatus::Ended) {
+                $this->conversationPersistence->finalizeFromCapture($capture->refresh());
+
+                if (config('openai.recall_analysis.driver') === 'responses') {
+                    AnalyzeRecallCapture::dispatch($capture->id);
+                }
+            }
+        });
+    }
+
+    private function recallCaptureStopping(): RecallApiException
+    {
+        return new RecallApiException('The previous Teams capture is still stopping.', 'recall_capture_stopping');
     }
 
     /** @return array{MeetingCaptureSession, bool} */

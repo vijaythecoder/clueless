@@ -215,6 +215,91 @@ it('starts a new capture for the same link after an earlier capture ended', func
     expect(Http::recorded(fn (Request $request): bool => $request->method() === 'POST'))->toHaveCount(1);
 });
 
+it('starts a later capture after Recall confirms the earlier stopping bot ended', function () {
+    $meetingUrl = 'https://teams.microsoft.com/l/meetup-join/recurring-meeting';
+    $endedAt = now()->subMinutes(5)->startOfSecond();
+    $stoppingCapture = MeetingCaptureSession::query()->create([
+        'conversation_session_id' => ConversationSession::factory()->ongoing()->create()->id,
+        'provider' => MeetingProvider::Recall,
+        'provider_bot_id' => 'bot-earlier',
+        'platform' => 'teams',
+        'status' => MeetingCaptureStatus::Stopping,
+        'meeting_url_hash' => hash('sha256', $meetingUrl),
+        'idempotency_key' => (string) str()->uuid(),
+        'started_at' => now()->subMinutes(25),
+    ]);
+
+    Http::swap(new Factory);
+    Http::fake([
+        'https://us-west-2.recall.test/api/v1/bot/bot-earlier/' => Http::response([
+            'id' => 'bot-earlier',
+            'status_changes' => [
+                ['code' => 'in_call_recording', 'created_at' => now()->subMinutes(25)->toISOString()],
+                ['code' => 'call_ended', 'created_at' => $endedAt->toISOString()],
+                ['code' => 'done', 'created_at' => now()->subMinutes(4)->toISOString()],
+            ],
+        ]),
+        'https://us-west-2.recall.test/api/v1/bot/*' => Http::response(['id' => 'bot-later', 'status' => 'ready'], 201),
+    ]);
+
+    $response = $this->postJson('/meeting-captures', [
+        'provider' => 'recall',
+        'meeting_url' => $meetingUrl,
+        'idempotency_key' => (string) str()->uuid(),
+    ])->assertCreated();
+
+    expect($response->json('capture.id'))->not->toBe($stoppingCapture->id)
+        ->and($response->json('capture.conversation_id'))->not->toBe($stoppingCapture->conversation_session_id)
+        ->and($stoppingCapture->refresh()->status)->toBe(MeetingCaptureStatus::Ended)
+        ->and($stoppingCapture->ended_at?->equalTo($endedAt))->toBeTrue()
+        ->and($stoppingCapture->conversation->ended_at?->equalTo($endedAt))->toBeTrue()
+        ->and(MeetingCaptureSession::query()->count())->toBe(2)
+        ->and(ConversationSession::query()->count())->toBe(2);
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'GET'
+        && $request->url() === 'https://us-west-2.recall.test/api/v1/bot/bot-earlier/');
+    expect(Http::recorded(fn (Request $request): bool => $request->method() === 'POST'))->toHaveCount(1);
+});
+
+it('blocks a fresh start while Recall still reports the earlier stopping bot in the call', function () {
+    $meetingUrl = 'https://teams.microsoft.com/l/meetup-join/recurring-meeting';
+    $stoppingCapture = MeetingCaptureSession::query()->create([
+        'conversation_session_id' => ConversationSession::factory()->ongoing()->create()->id,
+        'provider' => MeetingProvider::Recall,
+        'provider_bot_id' => 'bot-earlier',
+        'platform' => 'teams',
+        'status' => MeetingCaptureStatus::Stopping,
+        'meeting_url_hash' => hash('sha256', $meetingUrl),
+        'idempotency_key' => (string) str()->uuid(),
+        'started_at' => now()->subMinutes(25),
+    ]);
+
+    Http::swap(new Factory);
+    Http::fake([
+        'https://us-west-2.recall.test/api/v1/bot/bot-earlier/' => Http::response([
+            'id' => 'bot-earlier',
+            'status_changes' => [
+                ['code' => 'joining_call', 'created_at' => now()->subMinutes(26)->toISOString()],
+                ['code' => 'in_call_recording', 'created_at' => now()->subMinutes(25)->toISOString()],
+            ],
+        ]),
+        'https://us-west-2.recall.test/api/v1/bot/*' => Http::response(['id' => 'unexpected-bot'], 201),
+    ]);
+
+    $this->postJson('/meeting-captures', [
+        'provider' => 'recall',
+        'meeting_url' => $meetingUrl,
+        'idempotency_key' => (string) str()->uuid(),
+    ])->assertStatus(502)
+        ->assertJsonPath('error.code', 'recall_capture_stopping');
+
+    expect($stoppingCapture->refresh()->status)->toBe(MeetingCaptureStatus::Stopping)
+        ->and(MeetingCaptureSession::query()->count())->toBe(1)
+        ->and(ConversationSession::query()->count())->toBe(1);
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'GET'
+        && $request->url() === 'https://us-west-2.recall.test/api/v1/bot/bot-earlier/');
+    expect(Http::recorded(fn (Request $request): bool => $request->method() === 'POST'))->toHaveCount(0);
+});
+
 it('stops idempotently', function () {
     $conversation = ConversationSession::factory()->ongoing()->create();
     $capture = MeetingCaptureSession::query()->create([

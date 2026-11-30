@@ -190,7 +190,10 @@ export function useMeetingCaptureOrchestrator(dependencies: MeetingCaptureOrches
             } else {
                 const response = isRecord(caught) && isRecord(caught.response) ? caught.response.data : null;
                 const failure = isRecord(response) && isRecord(response.error) ? response.error : null;
-                const recoveringStart = failure?.code === 'recall_create_ambiguous' || failure?.code === 'recall_create_busy';
+                const recoveringStart =
+                    failure?.code === 'recall_create_ambiguous' ||
+                    failure?.code === 'recall_create_busy' ||
+                    failure?.code === 'recall_capture_stopping';
                 error.value = recoveringStart && typeof failure.message === 'string' ? failure.message : 'Unable to start Teams capture.';
             }
 
