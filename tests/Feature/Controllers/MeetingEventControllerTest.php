@@ -62,8 +62,8 @@ it('pages provider events by monotonic cursor without gaps', function () {
         [
             'utterance_key' => 'participant-1:100',
             'text' => 'Hello',
-            'started_offset_ms' => 100,
-            'ended_offset_ms' => 300,
+            'start_offset_ms' => 100,
+            'end_offset_ms' => 300,
         ],
         $this->participant,
     );
@@ -86,6 +86,11 @@ it('pages provider events by monotonic cursor without gaps', function () {
         ->assertJsonCount(2, 'events')
         ->assertJsonPath('events.0.cursor', $first->id)
         ->assertJsonPath('events.1.cursor', $second->id)
+        ->assertJsonPath('events.1.type', 'transcript.partial')
+        ->assertJsonPath('events.1.turn.status', 'partial')
+        ->assertJsonPath('events.1.turn.text', 'Hello')
+        ->assertJsonPath('events.1.turn.started_at', 100)
+        ->assertJsonPath('events.1.turn.ended_at', 300)
         ->assertJsonPath('next_cursor', $second->id)
         ->assertJsonPath('has_more', true);
 
@@ -133,8 +138,8 @@ it('serializes current participant identity and role without private fields', fu
         [
             'utterance_key' => 'participant-1:1000',
             'text' => 'Current role please',
-            'started_offset_ms' => 1000,
-            'ended_offset_ms' => 1400,
+            'start_offset_ms' => 950,
+            'end_offset_ms' => 1300,
         ],
         $this->participant,
     );
@@ -163,7 +168,9 @@ it('serializes current participant identity and role without private fields', fu
         ->assertJsonPath('events.0.cursor', $event->id)
         ->assertJsonPath('events.0.turn.display_name', 'Ada Lovelace')
         ->assertJsonPath('events.0.turn.sales_role', 'salesperson')
-        ->assertJsonPath('events.0.turn.provider_item_id', 'recall-final-current');
+        ->assertJsonPath('events.0.turn.provider_item_id', 'recall-final-current')
+        ->assertJsonPath('events.0.turn.started_at', 1000)
+        ->assertJsonPath('events.0.turn.ended_at', 1400);
 
     expect($response->getContent())
         ->not->toContain('ada@example.test')

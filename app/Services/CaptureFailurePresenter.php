@@ -45,6 +45,8 @@ final class CaptureFailurePresenter
         return [
             'recall_not_configured' => 'Recall capture is not configured.',
             'recall_invalid_meeting_url' => 'The Teams meeting URL is invalid.',
+            'recall_create_ambiguous' => 'Clueless is waiting for Recall to confirm the bot. Retry the same meeting to check again.',
+            'recall_create_busy' => 'Clueless is already starting the bot. Retry the same meeting to check again.',
             'recall_rate_limited' => 'Recall is temporarily rate limited.',
             'recall_capacity_unavailable' => 'Recall capture capacity is unavailable.',
             'recall_authentication_failed' => 'Recall authentication failed.',

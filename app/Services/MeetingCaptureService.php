@@ -12,6 +12,7 @@ use App\Models\MeetingCaptureSession;
 use App\Rules\TeamsMeetingUrl;
 use App\Services\Recall\RecallCaptureProvider;
 use App\Services\Recall\RecallCredentialService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -19,6 +20,8 @@ use Throwable;
 
 final class MeetingCaptureService
 {
+    private const UNCONFIRMED_RECALL_CREATE = 'recall_create_ambiguous';
+
     public function __construct(
         private readonly RecallCredentialService $credentials,
         private readonly RecallCaptureProvider $recallProvider,
@@ -151,12 +154,15 @@ final class MeetingCaptureService
             return $capture;
         }
 
+        $reserved = false;
+
         try {
-            $bot = $this->recallProvider->start(new MeetingCaptureStartData(
-                $capture->id,
-                $meetingUrl,
-                $idempotencyKey,
-            ));
+            $bot = $this->recallProvider->start(
+                new MeetingCaptureStartData($capture->id, $meetingUrl, $idempotencyKey),
+                function () use ($capture, &$reserved): bool {
+                    return $reserved = $this->reserveRecallCreate($capture);
+                },
+            );
             $botId = $bot['id'] ?? null;
 
             if (! is_string($botId) || $botId === '') {
@@ -173,22 +179,29 @@ final class MeetingCaptureService
                 'failure_message' => $failure['message'] ?? null,
             ])->save();
         } catch (AmbiguousRecallCreateException $exception) {
-            if ($exception->isRecoverable()) {
-                $this->recordFailure($capture, $exception->safeCode(), $exception->getMessage());
-            } else {
+            if (! $exception->isRecoverable()) {
                 $this->markFailed($capture, $exception->safeCode(), $exception->getMessage());
             }
 
             throw $exception;
         } catch (RecallApiException $exception) {
             if ($exception->safeCode() === 'recall_create_busy') {
-                $this->recordFailure($capture, $exception->safeCode(), $exception->getMessage());
+                $this->unreservedRecallCreate($capture)->update([
+                    'failure_code' => $exception->safeCode(),
+                    'failure_message' => $exception->getMessage(),
+                ]);
+            } elseif (! $reserved && $capture->fresh()?->failure_code === self::UNCONFIRMED_RECALL_CREATE) {
+                throw new AmbiguousRecallCreateException;
             } else {
                 $this->markFailed($capture, $exception->safeCode(), $exception->getMessage());
             }
 
             throw $exception;
         } catch (Throwable) {
+            if ($capture->fresh()?->failure_code === self::UNCONFIRMED_RECALL_CREATE) {
+                throw new AmbiguousRecallCreateException;
+            }
+
             $exception = new RecallApiException('Unable to start Recall capture.', 'recall_capture_start_failed');
             $this->markFailed($capture, $exception->safeCode(), $exception->getMessage());
 
@@ -200,36 +213,72 @@ final class MeetingCaptureService
 
     public function stop(MeetingCaptureSession $capture): MeetingCaptureSession
     {
-        if ($this->isTerminal($capture->status)
-            || ($capture->status === MeetingCaptureStatus::Stopping && $capture->failure_code === null)) {
-            return $capture;
-        }
+        $claimed = MeetingCaptureSession::query()
+            ->whereKey($capture->id)
+            ->whereNotIn('status', [MeetingCaptureStatus::Ended->value, MeetingCaptureStatus::Failed->value])
+            ->where(fn ($query) => $query
+                ->where('status', '!=', MeetingCaptureStatus::Stopping->value)
+                ->orWhereNotNull('failure_code'))
+            ->update([
+                'status' => MeetingCaptureStatus::Stopping->value,
+                'failure_code' => null,
+                'failure_message' => null,
+            ]);
 
-        if ($capture->status !== MeetingCaptureStatus::Stopping) {
-            $capture->forceFill(['status' => MeetingCaptureStatus::Stopping])->save();
+        $capture->refresh();
+
+        if ($claimed === 0 || $this->isTerminal($capture->status)) {
+            return $capture;
         }
 
         try {
             if ($capture->provider === MeetingProvider::Recall && $capture->provider_bot_id !== null) {
                 $this->recallProvider->stop($capture->provider_bot_id);
             }
-        } catch (RecallApiException $exception) {
-            $this->recordFailure($capture, $exception->safeCode(), $exception->getMessage());
+        } catch (Throwable $cause) {
+            $exception = $cause instanceof RecallApiException
+                ? $cause
+                : new RecallApiException('Unable to stop Recall capture.', 'recall_stop_failed');
 
-            throw $exception;
-        } catch (Throwable) {
-            $exception = new RecallApiException('Unable to stop Recall capture.', 'recall_stop_failed');
-            $this->recordFailure($capture, $exception->safeCode(), $exception->getMessage());
+            MeetingCaptureSession::query()
+                ->whereKey($capture->id)
+                ->where('status', MeetingCaptureStatus::Stopping->value)
+                ->update([
+                    'failure_code' => $exception->safeCode(),
+                    'failure_message' => $exception->getMessage(),
+                ]);
+
+            if ($this->isTerminal($capture->refresh()->status)) {
+                return $capture;
+            }
 
             throw $exception;
         }
 
-        $capture->forceFill([
-            'failure_code' => null,
-            'failure_message' => null,
-        ])->save();
+        return $capture->refresh();
+    }
 
-        return $capture->fresh();
+    private function reserveRecallCreate(MeetingCaptureSession $capture): bool
+    {
+        // Persist uncertainty before sending the POST so a restart can only reconcile it.
+        $failure = new AmbiguousRecallCreateException;
+
+        return $this->unreservedRecallCreate($capture)->update([
+            'failure_code' => $failure->safeCode(),
+            'failure_message' => $failure->getMessage(),
+        ]) === 1;
+    }
+
+    /** @return Builder<MeetingCaptureSession> */
+    private function unreservedRecallCreate(MeetingCaptureSession $capture): Builder
+    {
+        return MeetingCaptureSession::query()
+            ->whereKey($capture->id)
+            ->where('status', MeetingCaptureStatus::Creating->value)
+            ->whereNull('provider_bot_id')
+            ->where(fn (Builder $query) => $query
+                ->whereNull('failure_code')
+                ->orWhere('failure_code', '!=', self::UNCONFIRMED_RECALL_CREATE));
     }
 
     private function ensureRecallIsConfigured(): void
@@ -331,14 +380,6 @@ final class MeetingCaptureService
     {
         $capture->forceFill([
             'status' => MeetingCaptureStatus::Failed,
-            'failure_code' => $code,
-            'failure_message' => $message,
-        ])->save();
-    }
-
-    private function recordFailure(MeetingCaptureSession $capture, string $code, string $message): void
-    {
-        $capture->forceFill([
             'failure_code' => $code,
             'failure_message' => $message,
         ])->save();

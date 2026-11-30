@@ -16,8 +16,11 @@ use App\Services\ConversationPersistenceService;
 use App\Services\MeetingAnalysisContextService;
 use App\Services\RecallAnalysisTurnPlanner;
 use App\Services\RecallCopilotInsightFeed;
+use Illuminate\Queue\WorkerOptions;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 
 beforeEach(function () {
     Carbon::setTestNow('2026-07-30 10:00:00');
@@ -78,11 +81,11 @@ it('groups adjacent same-speaker fragments when the speaker changes', function (
         1800,
     );
 
-    $planned = app(RecallAnalysisTurnPlanner::class)->plan($this->capture, PHP_INT_MAX, false);
+    $plan = app(RecallAnalysisTurnPlanner::class)->plan($this->capture, PHP_INT_MAX, false);
     $delivery = MeetingAnalysisDelivery::query()->sole();
     $snapshot = $delivery->evidence_snapshot;
 
-    expect($planned)->toBe(1)
+    expect($plan['planned'])->toBe(1)
         ->and($delivery->conversation_transcript_id)->toBe($second->id)
         ->and($snapshot['version'])->toBe(2)
         ->and($snapshot['current_turn']['provider_item_ids'])->toBe(['sales-1', 'sales-2'])
@@ -140,7 +143,7 @@ it('waits across staggered same-speaker finals and closes them at the next speak
         900,
     );
 
-    expect($planner->plan($this->capture, PHP_INT_MAX))->toBe(0);
+    expect($planner->plan($this->capture, PHP_INT_MAX)['planned'])->toBe(0);
 
     Carbon::setTestNow(now()->addSeconds(4));
     $second = recallPlannerTranscript(
@@ -152,7 +155,7 @@ it('waits across staggered same-speaker finals and closes them at the next speak
         1800,
     );
 
-    expect($planner->plan($this->capture, PHP_INT_MAX))->toBe(0)
+    expect($planner->plan($this->capture, PHP_INT_MAX)['planned'])->toBe(0)
         ->and(MeetingAnalysisDelivery::query()->count())->toBe(0);
 
     Carbon::setTestNow(now()->addSeconds(2));
@@ -165,7 +168,7 @@ it('waits across staggered same-speaker finals and closes them at the next speak
         2700,
     );
 
-    expect($planner->plan($this->capture, PHP_INT_MAX))->toBe(1);
+    expect($planner->plan($this->capture, PHP_INT_MAX)['planned'])->toBe(1);
 
     $delivery = MeetingAnalysisDelivery::query()->sole();
     expect($delivery->conversation_transcript_id)->toBe($second->id)
@@ -197,9 +200,9 @@ it('keeps raw acknowledgements but skips them during a meeting-end flush', funct
         'ended_at' => now()->addSecond(),
     ]);
 
-    $planned = app(RecallAnalysisTurnPlanner::class)->plan($this->capture->fresh(), PHP_INT_MAX, true);
+    $plan = app(RecallAnalysisTurnPlanner::class)->plan($this->capture->fresh(), PHP_INT_MAX, true);
 
-    expect($planned)->toBe(1)
+    expect($plan['planned'])->toBe(1)
         ->and(ConversationTranscript::query()->count())->toBe(2)
         ->and($acknowledgement->fresh()->analysis_state)->toBe('skipped')
         ->and($acknowledgement->fresh()->analysis_skip_reason)->toBe('low_signal')
@@ -219,7 +222,7 @@ it('withholds the last active turn and flushes it when the meeting ends', functi
     );
     $planner = app(RecallAnalysisTurnPlanner::class);
 
-    expect($planner->plan($this->capture, PHP_INT_MAX, false))->toBe(0)
+    expect($planner->plan($this->capture, PHP_INT_MAX, false)['planned'])->toBe(0)
         ->and($transcript->fresh()->analysis_state)->toBe('pending');
 
     $this->capture->update([
@@ -227,7 +230,7 @@ it('withholds the last active turn and flushes it when the meeting ends', functi
         'ended_at' => now()->addSecond(),
     ]);
 
-    expect($planner->plan($this->capture->fresh(), PHP_INT_MAX, true))->toBe(1)
+    expect($planner->plan($this->capture->fresh(), PHP_INT_MAX, true)['planned'])->toBe(1)
         ->and(MeetingAnalysisDelivery::query()->count())->toBe(1)
         ->and($transcript->fresh()->analysis_state)->toBe('grouped');
 });
@@ -315,6 +318,100 @@ it('plans coherent groups before the queue claims and analyzes them', function (
 
     expect($firstPrompt)->toContain('We can route missed calls to an AI receptionist.')
         ->and($firstPrompt)->toContain('"itemIds":["queued-sales-1","queued-sales-2"]');
+});
+
+it('drains a trailing speaker after debounce even when its job overlaps another worker', function () {
+    config()->set([
+        'queue.default' => 'database',
+        'openai.recall_analysis.debounce_seconds' => 8,
+    ]);
+    SecureSetting::query()->create([
+        'key' => SecureSetting::OPENAI_API_KEY,
+        'value' => mockApiKey(),
+    ]);
+    Http::fake(fn () => Http::response([
+        'id' => (string) str()->uuid(),
+        'model' => 'gpt-test',
+        'status' => 'completed',
+        'output' => [],
+    ]));
+
+    recallPlannerTranscript($this->capture, $this->salesperson, 'question', 'How many calls does your team miss?', 0, 500);
+    $reply = recallPlannerTranscript($this->capture, $this->customer, 'reply', 'We miss about ten calls a day.', 550, 900);
+    $readyAt = now()->addSeconds(8);
+
+    $job = new AnalyzeRecallCapture($this->capture->id);
+    $lock = Cache::lock($job->middleware()[0]->getLockKey($job), 60);
+    expect($lock->get())->toBeTrue();
+    AnalyzeRecallCapture::dispatch($this->capture->id);
+
+    $queue = Queue::connection('database');
+    $worker = app('queue.worker');
+    $options = new WorkerOptions(maxTries: 1);
+
+    try {
+        foreach ([1, 2] as $attempt) {
+            $queuedJob = $queue->pop('recall-analysis');
+            expect($queuedJob?->attempts())->toBe($attempt);
+            $worker->process('database', $queuedJob, $options);
+            expect($queuedJob->isReleased())->toBeTrue();
+            Carbon::setTestNow(now()->addSeconds(2));
+        }
+    } finally {
+        $lock->release();
+    }
+
+    $worker->process('database', $queue->pop('recall-analysis'), $options);
+    expect(MeetingAnalysisDelivery::query()->sole()->status)->toBe(AnalysisDeliveryStatus::Completed)
+        ->and($reply->fresh()->analysis_state)->toBe('pending')
+        ->and($queue->pop('recall-analysis'))->toBeNull();
+
+    Carbon::setTestNow($readyAt);
+    $worker->process('database', $queue->pop('recall-analysis'), $options);
+
+    expect($reply->fresh()->analysis_state)->toBe('grouped')
+        ->and(MeetingAnalysisDelivery::query()->where('status', AnalysisDeliveryStatus::Completed)->count())->toBe(2)
+        ->and($queue->size('recall-analysis'))->toBe(0);
+});
+
+it('leaves later deliveries available when an earlier Responses request fails', function () {
+    config()->set('queue.default', 'database');
+    SecureSetting::query()->create([
+        'key' => SecureSetting::OPENAI_API_KEY,
+        'value' => mockApiKey(),
+    ]);
+    Http::fakeSequence()->pushStatus(500)->pushStatus(500)->pushStatus(500)->push([
+        'id' => 'response-recovered-sibling',
+        'model' => 'gpt-test',
+        'status' => 'completed',
+        'output' => [],
+    ]);
+
+    $first = recallPlannerTranscript($this->capture, $this->salesperson, 'first', 'What happens when a call is missed?', 0, 500);
+    $second = recallPlannerTranscript($this->capture, $this->customer, 'second', 'We call them back when we can.', 550, 900);
+    $this->capture->update(['status' => MeetingCaptureStatus::Ended, 'ended_at' => now()]);
+    AnalyzeRecallCapture::dispatch($this->capture->id);
+
+    $queue = Queue::connection('database');
+    $worker = app('queue.worker');
+    $options = new WorkerOptions(maxTries: 1);
+    $worker->process('database', $queue->pop('recall-analysis'), $options);
+
+    $laterDelivery = MeetingAnalysisDelivery::query()->where('conversation_transcript_id', $second->id)->sole();
+    expect($laterDelivery->status)->toBe(AnalysisDeliveryStatus::Pending)
+        ->and($laterDelivery->attempts)->toBe(0);
+
+    Carbon::setTestNow(now()->addSeconds(2));
+    $worker->process('database', $queue->pop('recall-analysis'), $options);
+    Carbon::setTestNow(now()->addSeconds(4));
+    $worker->process('database', $queue->pop('recall-analysis'), $options);
+
+    $failed = MeetingAnalysisDelivery::query()->where('conversation_transcript_id', $first->id)->sole();
+    expect($failed->status)->toBe(AnalysisDeliveryStatus::Failed)
+        ->and($failed->attempts)->toBe(3)
+        ->and($laterDelivery->fresh()->status)->toBe(AnalysisDeliveryStatus::Completed)
+        ->and($laterDelivery->fresh()->attempts)->toBe(1)
+        ->and($queue->size('recall-analysis'))->toBe(0);
 });
 
 it('supersedes an evolved pain point without changing either evidence record', function () {

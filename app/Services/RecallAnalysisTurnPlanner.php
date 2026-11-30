@@ -10,6 +10,7 @@ use App\Models\ConversationInsight;
 use App\Models\ConversationTranscript;
 use App\Models\MeetingAnalysisDelivery;
 use App\Models\MeetingCaptureSession;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -20,13 +21,14 @@ final class RecallAnalysisTurnPlanner
         private readonly MeetingAnalysisContextService $analysisContext,
     ) {}
 
+    /** @return array{planned: int, retry_at: CarbonInterface|null} */
     public function plan(
         MeetingCaptureSession $capture,
         int $throughCursor,
         bool $force = false,
-    ): int {
-        return DB::transaction(function () use ($capture, $throughCursor, $force): int {
-            MeetingCaptureSession::query()
+    ): array {
+        return DB::transaction(function () use ($capture, $throughCursor, $force): array {
+            $capture = MeetingCaptureSession::query()
                 ->whereKey($capture->id)
                 ->lockForUpdate()
                 ->firstOrFail();
@@ -50,19 +52,22 @@ final class RecallAnalysisTurnPlanner
                 ->lockForUpdate()
                 ->get();
 
-            if ($pending->isEmpty()) {
-                return 0;
-            }
-
             $groups = $this->groups($pending);
             $planned = 0;
+            $retryAt = null;
 
             foreach ($groups as $index => $group) {
-                if (! $this->isReady($group, isset($groups[$index + 1]), $force || $capture->status === MeetingCaptureStatus::Ended)) {
+                $text = Str::squish($group->pluck('text')->implode(' '));
+                $debounceUntil = $this->debounceUntil($group->last(), $text);
+
+                if (! $force
+                    && $capture->status !== MeetingCaptureStatus::Ended
+                    && ! isset($groups[$index + 1])
+                    && $debounceUntil?->isFuture()) {
+                    $retryAt = $debounceUntil;
+
                     continue;
                 }
-
-                $text = Str::squish($group->pluck('text')->implode(' '));
 
                 if (! $this->isReasoningQuality($text)) {
                     ConversationTranscript::query()
@@ -115,7 +120,7 @@ final class RecallAnalysisTurnPlanner
                 $planned++;
             }
 
-            return $planned;
+            return ['planned' => $planned, 'retry_at' => $retryAt];
         }, 3);
     }
 
@@ -177,30 +182,16 @@ final class RecallAnalysisTurnPlanner
             <= max(0, (int) config('openai.recall_analysis.merge_gap_ms', 1800));
     }
 
-    /**
-     * @param  Collection<int, ConversationTranscript>  $group
-     */
-    private function isReady(Collection $group, bool $hasFollowingGroup, bool $force): bool
+    private function debounceUntil(ConversationTranscript $last, string $text): ?CarbonInterface
     {
-        if ($force || $hasFollowingGroup) {
-            return true;
+        if (mb_strlen($text) >= max(1, (int) config('openai.recall_analysis.max_group_characters', 700))) {
+            return null;
         }
 
-        if (mb_strlen(Str::squish($group->pluck('text')->implode(' ')))
-            >= max(1, (int) config('openai.recall_analysis.max_group_characters', 700))) {
-            return true;
-        }
-
-        $last = $group->last();
-
-        return $last instanceof ConversationTranscript
-            && $last->created_at !== null
-            && $last->created_at->lte(
-                now()->subSeconds(max(
-                    1,
-                    (int) config('openai.recall_analysis.debounce_seconds', 2),
-                )),
-            );
+        return $last->created_at?->copy()->addSeconds(max(
+            1,
+            (int) config('openai.recall_analysis.debounce_seconds', 8),
+        ));
     }
 
     private function isReasoningQuality(string $text): bool

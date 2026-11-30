@@ -36,7 +36,16 @@ final class RecallApiClient
             return $this->recoverCreate($data->idempotencyKey);
         }
 
-        return $this->responseData($response);
+        if ($response->serverError() && $response->status() !== 507) {
+            return $this->recoverCreate($data->idempotencyKey);
+        }
+
+        $bot = $response->successful() ? $response->json() : $this->responseData($response);
+        if (! is_array($bot) || ! is_string($bot['id'] ?? null) || $bot['id'] === '') {
+            return $this->recoverCreate($data->idempotencyKey);
+        }
+
+        return $bot;
     }
 
     /** @return array<string, mixed> */
@@ -84,7 +93,11 @@ final class RecallApiClient
     /** @return array<string, mixed> */
     private function recoverCreate(string $idempotencyKey): array
     {
-        $bots = $this->findByIdempotencyKey($idempotencyKey);
+        try {
+            $bots = $this->findByIdempotencyKey($idempotencyKey);
+        } catch (ConnectionException|RecallApiException) {
+            throw new AmbiguousRecallCreateException;
+        }
 
         if (count($bots) === 1) {
             return $bots[0];

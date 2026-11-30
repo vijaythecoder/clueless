@@ -141,6 +141,8 @@ final class MeetingCaptureController extends Controller
         return match ($internalCode) {
             'recall_not_configured',
             'recall_invalid_meeting_url',
+            'recall_create_ambiguous',
+            'recall_create_busy',
             'recall_rate_limited',
             'recall_capacity_unavailable',
             'recall_authentication_failed',

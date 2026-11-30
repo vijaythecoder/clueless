@@ -2,12 +2,13 @@
 
 namespace App\Jobs;
 
-use App\Enums\MeetingCaptureStatus;
+use App\Enums\AnalysisDeliveryStatus;
 use App\Models\MeetingAnalysisDelivery;
 use App\Models\MeetingCaptureSession;
 use App\Services\MeetingAnalysisDeliveryService;
 use App\Services\RecallAnalysisTurnPlanner;
 use App\Services\RecallCopilotAnalysisService;
+use DateTimeInterface;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -23,10 +24,15 @@ final class AnalyzeRecallCapture implements ShouldQueue
 
     public int $timeout = 55;
 
-    public int $tries = 1;
+    public int $maxExceptions = 3;
 
-    public function __construct(public readonly string $captureId)
+    public int $backoff = 5;
+
+    private bool $debounceFollowUp = false;
+
+    public function __construct(public readonly string $captureId, bool $debounceFollowUp = false)
     {
+        $this->debounceFollowUp = $debounceFollowUp;
         $this->onQueue('recall-analysis');
         $this->afterCommit();
     }
@@ -38,6 +44,13 @@ final class AnalyzeRecallCapture implements ShouldQueue
                 ->releaseAfter(1)
                 ->expireAfter(60),
         ];
+    }
+
+    public function retryUntil(): DateTimeInterface
+    {
+        // Lock contention consumes queue attempts, but should not count as a processing failure.
+        return now()->setTimestamp(max($this->currentTime(), $this->availableAt($this->delay ?? 0)))
+            ->addMinutes(5);
     }
 
     public function handle(
@@ -55,14 +68,15 @@ final class AnalyzeRecallCapture implements ShouldQueue
             return;
         }
 
-        $planner->plan(
-            $capture,
-            PHP_INT_MAX,
-            $capture->status === MeetingCaptureStatus::Ended,
-        );
+        $plan = $planner->plan($capture, PHP_INT_MAX);
+
+        // A newer turn already has its own wake-up. Do not carry this follow-up forward to that turn.
+        if (! $this->debounceFollowUp && $plan['retry_at'] !== null) {
+            self::dispatch($capture->id, debounceFollowUp: true)->delay($plan['retry_at']);
+        }
 
         do {
-            $claim = $deliveries->claim($capture, PHP_INT_MAX);
+            $claim = $deliveries->claim($capture, PHP_INT_MAX, maxClaims: 1);
 
             foreach ($claim['deliveries'] as $claimed) {
                 $delivery = MeetingAnalysisDelivery::query()->find($claimed['id']);
@@ -81,7 +95,7 @@ final class AnalyzeRecallCapture implements ShouldQueue
                     ]);
 
                     $delivery->refresh();
-                    if ($delivery->status->value === 'pending') {
+                    if ($delivery->status === AnalysisDeliveryStatus::Pending) {
                         self::dispatch($capture->id)
                             ->delay(now()->addSeconds(min(8, 2 ** $delivery->attempts)));
 

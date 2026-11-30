@@ -225,6 +225,42 @@ describe('useRecallMeetingSession', () => {
         vi.unstubAllGlobals();
     });
 
+    it('keeps the original start key when retrying an unconfirmed bot', async () => {
+        const unconfirmed = { response: { status: 502, data: { error: { code: 'recall_create_ambiguous' } } } };
+        vi.mocked(axios.post).mockRejectedValueOnce(unconfirmed).mockRejectedValueOnce(new Error('Connection interrupted'));
+        const { session } = createHarness();
+        const retry = { ...startRequest, idempotencyKey: 'new-renderer-key' };
+
+        await expect(session.start(startRequest)).rejects.toEqual(unconfirmed);
+        session.disconnect();
+        await expect(session.start(retry)).rejects.toThrow('Connection interrupted');
+        await expect(session.start(retry)).resolves.toMatchObject({ id: 'capture-1' });
+
+        const attempts = vi.mocked(axios.post).mock.calls.filter(([url]) => url === '/meeting-captures');
+        expect(attempts).toHaveLength(3);
+        for (const [, body] of attempts) {
+            expect(body).toMatchObject({ idempotency_key: startRequest.idempotencyKey });
+        }
+        session.disconnect();
+    });
+
+    it('uses a new start key after a definitive rejection', async () => {
+        const rejected = { response: { status: 507, data: { error: { code: 'recall_capacity_unavailable' } } } };
+        vi.mocked(axios.post).mockRejectedValueOnce(rejected);
+        const { session } = createHarness();
+        const retry = { ...startRequest, idempotencyKey: 'new-renderer-key' };
+
+        await expect(session.start(startRequest)).rejects.toEqual(rejected);
+        await session.start(retry);
+
+        expect(axios.post).toHaveBeenCalledWith(
+            '/meeting-captures',
+            expect.objectContaining({ idempotency_key: retry.idempotencyKey }),
+            expect.anything(),
+        );
+        session.disconnect();
+    });
+
     it('polls every 250ms while nonterminal with one request in flight', async () => {
         let resolveFirst: ((value: ReturnType<typeof eventPage>) => void) | undefined;
         vi.mocked(axios.get).mockImplementationOnce(

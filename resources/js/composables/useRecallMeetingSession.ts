@@ -287,6 +287,7 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
     let runToken = 0;
     let abortController: AbortController | null = null;
     let pollPromise: Promise<void> | null = null;
+    let pendingStart: Pick<MeetingCaptureStartRequest, 'meetingUrl' | 'idempotencyKey'> | null = null;
     let analysisPromise: Promise<void> | null = null;
     let stopDrain: StopDrainState | null = null;
     let recoveryMode = false;
@@ -860,12 +861,33 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
         options.onMcpReset?.();
 
         abortController = new AbortController();
-        const response = await axios.post<MeetingCaptureStartResponse>('/meeting-captures', startPayload(request), {
-            signal: abortController.signal,
-        });
-        capture.value = normalizeCapture(response.data.capture);
-        links = response.data.links;
-        analysisDriver.value = response.data.analysis_driver === 'responses' ? 'responses' : 'realtime';
+        if (pendingStart === null || pendingStart.meetingUrl !== request.meetingUrl) {
+            pendingStart = { meetingUrl: request.meetingUrl, idempotencyKey: request.idempotencyKey };
+        }
+        const pendingRequest = pendingStart;
+        const { data } = await axios
+            .post<MeetingCaptureStartResponse>('/meeting-captures', startPayload({ ...request, ...pendingRequest }), {
+                signal: abortController.signal,
+            })
+            .catch((error: unknown) => {
+                const response = isRecord(error) && isRecord(error.response) ? error.response : null;
+                const body = response?.data;
+                const failure = isRecord(body) && isRecord(body.error) ? body.error.code : null;
+                if (
+                    pendingStart === pendingRequest &&
+                    response !== null &&
+                    failure !== 'recall_create_ambiguous' &&
+                    failure !== 'recall_create_busy' &&
+                    (typeof failure === 'string' || (typeof response.status === 'number' && response.status < 500))
+                ) {
+                    pendingStart = null;
+                }
+                throw error;
+            });
+        capture.value = normalizeCapture(data.capture);
+        if (pendingStart === pendingRequest) pendingStart = null;
+        links = data.links;
+        analysisDriver.value = data.analysis_driver === 'responses' ? 'responses' : 'realtime';
         options.onStatus(capture.value.status, capture.value.failure);
         persist();
         beginPolling();

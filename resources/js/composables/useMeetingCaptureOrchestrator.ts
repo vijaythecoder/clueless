@@ -188,7 +188,10 @@ export function useMeetingCaptureOrchestrator(dependencies: MeetingCaptureOrches
                 localFallbackAvailable.value = true;
                 error.value = 'Recall has no available meeting capacity.';
             } else {
-                error.value = 'Unable to start Teams capture.';
+                const response = isRecord(caught) && isRecord(caught.response) ? caught.response.data : null;
+                const failure = isRecord(response) && isRecord(response.error) ? response.error : null;
+                const recoveringStart = failure?.code === 'recall_create_ambiguous' || failure?.code === 'recall_create_busy';
+                error.value = recoveringStart && typeof failure.message === 'string' ? failure.message : 'Unable to start Teams capture.';
             }
 
             if (captureStarted && sessionId !== null) {

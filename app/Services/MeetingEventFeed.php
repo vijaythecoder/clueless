@@ -102,7 +102,14 @@ final class MeetingEventFeed
             $providerItemId = $isFinal ? $transcript?->provider_item_id : null;
             $text = $transcript?->text ?? ($payload['text'] ?? null);
             $utteranceKey = $payload['utterance_key'] ?? null;
-            $startedAt = $transcript?->started_offset_ms ?? ($payload['started_offset_ms'] ?? null);
+            $startedAt = $transcript?->started_offset_ms
+                ?? $payload['start_offset_ms']
+                ?? $payload['started_offset_ms']
+                ?? null;
+            $endedAt = $transcript?->ended_offset_ms
+                ?? $payload['end_offset_ms']
+                ?? $payload['ended_offset_ms']
+                ?? null;
 
             if (
                 ($payload['is_empty_final'] ?? false)
@@ -132,7 +139,7 @@ final class MeetingEventFeed
                     'sales_role' => $participant->sales_role->value,
                     'text' => $text,
                     'started_at' => $startedAt,
-                    'ended_at' => $transcript?->ended_offset_ms ?? ($payload['ended_offset_ms'] ?? null),
+                    'ended_at' => $endedAt,
                     'status' => $isFinal ? 'final' : 'partial',
                 ],
             ];
