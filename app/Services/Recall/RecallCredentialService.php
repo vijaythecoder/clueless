@@ -24,7 +24,8 @@ final class RecallCredentialService
         }
 
         $credentials = json_encode([
-            'clueless:recall-credential-fingerprint:v1',
+            // A new domain requires a direct provider acknowledgment, excluding earlier list-derived evidence.
+            'clueless:recall-credential-fingerprint:v2',
             rtrim((string) config('services.recall.base_url'), '/'),
             $this->apiKey(),
         ], JSON_THROW_ON_ERROR);

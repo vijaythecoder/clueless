@@ -146,7 +146,7 @@ final class MeetingEventFeed
         }
 
         $status = $payload['capture_status'] ?? $capture->status->value;
-        $failureCode = $payload['failure_code'] ?? $capture->failure_code;
+        $failureCode = array_key_exists('failure_code', $payload) ? $payload['failure_code'] : $capture->failure_code;
 
         if ($status === MeetingCaptureStatus::Failed->value || filled($failureCode)) {
             $failure = $this->failurePresenter->present(

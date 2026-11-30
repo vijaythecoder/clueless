@@ -180,8 +180,8 @@ final class RecallWebhookService
 
         if ($this->shouldRetainStopping($capture, $normalized)) {
             $payload['capture_status'] = $capture->status->value;
-            $payload['failure_code'] = $capture->failure_code;
-            $payload['failure_message'] = $capture->failure_message;
+            $payload['failure_code'] = null;
+            $payload['failure_message'] = null;
         }
 
         if ($normalized->isEmptyFinal) {

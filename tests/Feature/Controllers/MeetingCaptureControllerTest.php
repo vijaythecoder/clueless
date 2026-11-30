@@ -356,6 +356,44 @@ it('recovers and reconciles the original stopped bot when its local bot ID was n
         && $request->url() === 'https://us-west-2.recall.test/api/v1/bot/'))->toHaveCount(1);
 });
 
+it('does not verify a bot found only in a metadata listing when exact retrieval returns not found', function () {
+    $meetingUrl = 'https://teams.microsoft.com/l/meetup-join/recurring-meeting';
+    $stoppingCapture = stoppingRecallCapture($meetingUrl, ['provider_bot_id' => null]);
+    $metadataQuery = 'metadata__clueless_idempotency_key='.$stoppingCapture->idempotency_key;
+
+    Http::swap(new Factory);
+    Http::fake([
+        'https://us-west-2.recall.test/api/v1/bot/?'.$metadataQuery => Http::response(['results' => [[
+            'id' => 'bot-recovered',
+            'metadata' => ['clueless_idempotency_key' => $stoppingCapture->idempotency_key],
+        ]]]),
+        'https://us-west-2.recall.test/api/v1/bot/bot-recovered/' => Http::response(['detail' => 'Not found'], 404),
+        'https://us-west-2.recall.test/api/v1/bot/*' => Http::response(['id' => 'unexpected-bot', 'status' => 'ready'], 201),
+    ]);
+
+    foreach ([(string) str()->uuid(), (string) str()->uuid()] as $retryKey) {
+        $this->postJson('/meeting-captures', [
+            'provider' => 'recall',
+            'meeting_url' => $meetingUrl,
+            'idempotency_key' => $retryKey,
+        ])->assertStatus(502)
+            ->assertJsonPath('error.code', 'recall_capture_unverified');
+
+        expect($stoppingCapture->refresh()->status)->toBe(MeetingCaptureStatus::Stopping)
+            ->and($stoppingCapture->provider_bot_id)->toBe('bot-recovered')
+            ->and($stoppingCapture->recall_credential_fingerprint)->toBeNull();
+    }
+
+    expect(MeetingCaptureSession::query()->count())->toBe(1)
+        ->and(ConversationSession::query()->count())->toBe(1);
+    expect(Http::recorded(fn (Request $request): bool => $request->method() === 'GET'
+        && parse_url($request->url(), PHP_URL_QUERY) === $metadataQuery))->toHaveCount(1);
+    expect(Http::recorded(fn (Request $request): bool => $request->method() === 'GET'
+        && $request->url() === 'https://us-west-2.recall.test/api/v1/bot/bot-recovered/'))->toHaveCount(2);
+    Http::assertNotSent(fn (Request $request): bool => $request->method() === 'POST'
+        && $request->url() === 'https://us-west-2.recall.test/api/v1/bot/');
+});
+
 it('keeps protecting the link when a legacy stopping bot cannot be found by its original key', function () {
     $meetingUrl = 'https://teams.microsoft.com/l/meetup-join/recurring-meeting';
     $stoppingCapture = stoppingRecallCapture($meetingUrl, ['provider_bot_id' => null]);

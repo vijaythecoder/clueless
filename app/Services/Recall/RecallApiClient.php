@@ -25,8 +25,11 @@ final class RecallApiClient
         };
     }
 
-    /** @return array<string, mixed> */
-    public function create(MeetingCaptureStartData $data): array
+    /**
+     * @param  (Closure():void)|null  $onAcknowledged
+     * @return array<string, mixed>
+     */
+    public function create(MeetingCaptureStartData $data, ?Closure $onAcknowledged = null): array
     {
         try {
             $response = $this->withRateLimitRetries(
@@ -36,14 +39,18 @@ final class RecallApiClient
             return $this->recoverCreate($data->idempotencyKey);
         }
 
-        if ($response->serverError() && $response->status() !== 507) {
-            return $this->recoverCreate($data->idempotencyKey);
+        if (! $response->successful()) {
+            return $response->serverError() && $response->status() !== 507
+                ? $this->recoverCreate($data->idempotencyKey)
+                : $this->responseData($response);
         }
 
-        $bot = $response->successful() ? $response->json() : $this->responseData($response);
+        $bot = $response->json();
         if (! is_array($bot) || ! is_string($bot['id'] ?? null) || $bot['id'] === '') {
             return $this->recoverCreate($data->idempotencyKey);
         }
+
+        $onAcknowledged?->__invoke();
 
         return $bot;
     }

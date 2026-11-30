@@ -22,13 +22,14 @@ final class RecallCaptureProvider implements MeetingCaptureProvider
 
     /**
      * @param  (Closure():bool)|null  $reserveCreate
+     * @param  (Closure():void)|null  $onAcknowledged
      * @return array<string, mixed>
      */
-    public function start(MeetingCaptureStartData $data, ?Closure $reserveCreate = null): array
+    public function start(MeetingCaptureStartData $data, ?Closure $reserveCreate = null, ?Closure $onAcknowledged = null): array
     {
         try {
             return Cache::lock("recall-bot-create:{$data->idempotencyKey}", 30)
-                ->block(5, fn (): array => $this->startLocked($data, $reserveCreate));
+                ->block(5, fn (): array => $this->startLocked($data, $reserveCreate, $onAcknowledged));
         } catch (LockTimeoutException) {
             throw new RecallApiException(
                 'Recall bot creation is busy. Please retry.',
@@ -50,7 +51,7 @@ final class RecallCaptureProvider implements MeetingCaptureProvider
     }
 
     /** @return array<string, mixed> */
-    private function startLocked(MeetingCaptureStartData $data, ?Closure $reserveCreate): array
+    private function startLocked(MeetingCaptureStartData $data, ?Closure $reserveCreate, ?Closure $onAcknowledged): array
     {
         $existingBot = $this->findExisting($data->idempotencyKey);
         if ($existingBot !== null) {
@@ -61,7 +62,7 @@ final class RecallCaptureProvider implements MeetingCaptureProvider
             throw new AmbiguousRecallCreateException;
         }
 
-        return $this->client->create($data);
+        return $this->client->create($data, $onAcknowledged);
     }
 
     public function stop(string $providerCaptureId): void

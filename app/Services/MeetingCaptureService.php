@@ -110,7 +110,7 @@ final class MeetingCaptureService
                 $this->openRecallCapture($capture)->whereNull('provider_bot_id')->update([
                     'provider_bot_id' => $botId,
                     'recall_create_reserved' => true,
-                    'recall_credential_fingerprint' => $fingerprint,
+                    'recall_credential_fingerprint' => null,
                 ]);
                 if ($this->isTerminal($capture->refresh()->status)) {
                     return;
@@ -375,13 +375,17 @@ final class MeetingCaptureService
         }
 
         $reserved = false;
+        $acknowledged = false;
         $fingerprint = $this->credentials->fingerprint();
 
         try {
             $bot = $this->recallProvider->start(
                 new MeetingCaptureStartData($capture->id, $meetingUrl, $idempotencyKey),
-                function () use ($capture, $fingerprint, &$reserved): bool {
-                    return $reserved = $this->reserveRecallCreate($capture, $fingerprint);
+                function () use ($capture, &$reserved): bool {
+                    return $reserved = $this->reserveRecallCreate($capture);
+                },
+                function () use (&$acknowledged): void {
+                    $acknowledged = true;
                 },
             );
             $botId = $bot['id'] ?? null;
@@ -396,7 +400,7 @@ final class MeetingCaptureService
             $this->openRecallCapture($capture)->where('status', MeetingCaptureStatus::Creating->value)->whereNull('provider_bot_id')->update([
                 'provider_bot_id' => $botId,
                 'recall_create_reserved' => true,
-                'recall_credential_fingerprint' => $fingerprint,
+                'recall_credential_fingerprint' => $acknowledged ? $fingerprint : null,
                 'status' => $this->mapStatus($providerStatus, MeetingCaptureStatus::Creating)->value,
                 'failure_code' => $failure['code'] ?? null,
                 'failure_message' => $failure['message'] ?? null,
@@ -492,7 +496,7 @@ final class MeetingCaptureService
         return $capture->refresh();
     }
 
-    private function reserveRecallCreate(MeetingCaptureSession $capture, string $fingerprint): bool
+    private function reserveRecallCreate(MeetingCaptureSession $capture): bool
     {
         // Persist uncertainty before sending the POST so a restart can only reconcile it.
         $failure = new AmbiguousRecallCreateException;
@@ -501,7 +505,6 @@ final class MeetingCaptureService
             'failure_code' => $failure->safeCode(),
             'failure_message' => $failure->getMessage(),
             'recall_create_reserved' => true,
-            'recall_credential_fingerprint' => $fingerprint,
         ]) === 1;
     }
 

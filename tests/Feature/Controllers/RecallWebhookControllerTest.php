@@ -245,8 +245,12 @@ it('maps lifecycle states', function () {
     expect($this->capture->refresh()->status)->toBe(MeetingCaptureStatus::WaitingRoom);
 });
 
-it('keeps a stopping capture and its event feed in sync until Recall confirms exit', function (string $exitCode, MeetingCaptureStatus $status) {
-    $this->capture->update(['status' => MeetingCaptureStatus::Stopping]);
+it('keeps a stopping capture and its event feed in sync until Recall confirms exit', function (string $exitCode, MeetingCaptureStatus $status, ?string $stopFailure = null) {
+    $this->capture->update([
+        'status' => MeetingCaptureStatus::Stopping,
+        'failure_code' => $stopFailure,
+        'failure_message' => $stopFailure === null ? null : 'Recall capture request failed.',
+    ]);
     $sendStatus = function (string $code, ?string $subCode = null): void {
         $body = json_encode([
             'event' => "bot.{$code}",
@@ -265,11 +269,14 @@ it('keeps a stopping capture and its event feed in sync until Recall confirms ex
 
     $sendStatus('in_call_recording');
     expect($this->capture->refresh()->status)->toBe(MeetingCaptureStatus::Stopping)
+        ->and($this->capture->failure_code)->toBe($stopFailure)
+        ->and($this->capture->failure_message)->toBe($stopFailure === null ? null : 'Recall capture request failed.')
         ->and($this->conversation->refresh()->ended_at)->toBeNull();
 
     $this->getJson("/meeting-captures/{$this->capture->id}/events")
         ->assertOk()
         ->assertJsonPath('capture.status', 'stopping')
+        ->assertJsonPath('capture.failure_code', $stopFailure === null ? null : 'recall_bot_failed')
         ->assertJsonPath('events.0.type', 'capture.status')
         ->assertJsonPath('events.0.status', 'stopping')
         ->assertJsonPath('events.1.type', 'capture.status')
@@ -282,6 +289,7 @@ it('keeps a stopping capture and its event feed in sync until Recall confirms ex
     'call ended' => ['call_ended', MeetingCaptureStatus::Ended],
     'bot done' => ['done', MeetingCaptureStatus::Ended],
     'fatal bot failure' => ['fatal', MeetingCaptureStatus::Failed],
+    'existing stop failure' => ['call_ended', MeetingCaptureStatus::Ended, 'recall_http_500'],
 ]);
 
 it('finalizes the linked conversation when Recall ends cleanly', function () {
