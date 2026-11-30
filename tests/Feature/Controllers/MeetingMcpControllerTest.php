@@ -124,6 +124,21 @@ test('approval continuation preserves evidence and creates durable MCP events', 
     app(ApiKeyService::class)->setApiKey(mockApiKey());
     ['conversation' => $conversation, 'capture' => $capture, 'approval' => $approval]
         = mcpApprovalFixture();
+    $approval->update(['original_request_input' => [
+        ...$approval->original_request_input,
+        [
+            'id' => 'mcpr_prior_request',
+            'type' => 'mcp_approval_request',
+            'server_label' => 'crm',
+            'name' => 'update_contact',
+            'arguments' => '{"contact_id":"90"}',
+        ],
+        [
+            'type' => 'mcp_approval_response',
+            'approval_request_id' => 'mcpr_prior_request',
+            'approve' => false,
+        ],
+    ]]);
     Http::fake([
         'api.openai.com/v1/responses' => function ($request) {
             $input = $request->data()['input'];
@@ -136,7 +151,12 @@ test('approval continuation preserves evidence and creates durable MCP events', 
                 ->toContain('mcp_approval_response')
                 ->toContain('encrypted-reasoning-state');
 
-            expect($request->data()['include'])->toBe(['reasoning.encrypted_content']);
+            expect($request->data()['include'])->toBe(['reasoning.encrypted_content'])
+                ->and($request->data()['parallel_tool_calls'])->toBeFalse()
+                ->and(collect($input)->where('type', 'mcp_approval_response')->values()->all())->toBe([
+                    ['type' => 'mcp_approval_response', 'approval_request_id' => 'mcpr_prior_request', 'approve' => false],
+                    ['type' => 'mcp_approval_response', 'approve' => true, 'approval_request_id' => 'mcpr_update_contact'],
+                ]);
 
             return Http::response([
                 'id' => 'resp_continuation',
@@ -214,6 +234,36 @@ test('approval continuation preserves evidence and creates durable MCP events', 
         ->assertJsonPath('events.1.output', '{"updated":true}')
         ->assertJsonPath('events.0.approval.action_url', "/meeting-captures/{$capture->id}/mcp-approvals/{$approval->id}/decision");
 });
+
+test('legacy unanswered sibling approvals are blocked before any continuation is sent', function (string $contextField) {
+    app(ApiKeyService::class)->setApiKey(mockApiKey());
+    ['capture' => $capture, 'approval' => $approval] = mcpApprovalFixture();
+    $approval->update([$contextField => [
+        ...$approval->{$contextField},
+        [
+            'id' => 'mcpr_unanswered_sibling',
+            'type' => 'mcp_approval_request',
+            'server_label' => 'crm',
+            'name' => 'update_contact',
+            'arguments' => '{"contact_id":"999"}',
+        ],
+    ]]);
+    Http::fake();
+
+    $decisionUrl = "/meeting-captures/{$capture->id}/mcp-approvals/{$approval->id}/decision";
+    $this->postJson($decisionUrl, ['approve' => true])->assertConflict()
+        ->assertJsonPath('error.type', 'parallel_mcp_approvals_unsupported');
+    $this->postJson($decisionUrl, ['approve' => false])->assertConflict();
+
+    expect($approval->fresh()->status)->toBe('failed')
+        ->and($approval->fresh()->processing_token)->toBeNull()
+        ->and($approval->fresh()->failure_code)->toBe('parallel_mcp_approvals_unsupported');
+    $this->getJson("/meeting-captures/{$capture->id}/mcp-events")
+        ->assertOk()
+        ->assertJsonCount(1, 'events')
+        ->assertJsonPath('events.0.event_type', 'mcp.approval.failed');
+    Http::assertNothingSent();
+})->with(['original_response_output', 'original_request_input']);
 
 test('ambiguous approval continuation failure is terminal and attempted exactly once', function (int $status) {
     app(ApiKeyService::class)->setApiKey(mockApiKey());
@@ -424,4 +474,31 @@ test('approval persistence encrypts the complete original Responses output', fun
         ->toBe($registry->connectionFingerprint($config->toArray()))
         ->and($approval->tool_fingerprint)
         ->toBe($registry->approvalToolFingerprint($config, 'update_contact'));
+});
+
+test('an upstream parallel approval batch is recorded without actionable requests', function () {
+    ['capture' => $capture, 'delivery' => $delivery, 'approval' => $original] = mcpApprovalFixture();
+    $requests = [
+        ['id' => 'mcpr_batch_1', 'server_label' => 'crm', 'name' => 'update_contact', 'arguments' => ['contact_id' => '111']],
+        ['id' => 'mcpr_batch_2', 'server_label' => 'crm', 'name' => 'update_contact', 'arguments' => ['contact_id' => '222']],
+    ];
+
+    app(McpResponsePersistenceService::class)->persist($capture, $delivery, [
+        'response_id' => 'resp_parallel_batch',
+        'model' => 'gpt-test',
+        'output' => array_map(fn (array $item): array => ['type' => 'mcp_approval_request', ...$item], $requests),
+        'approval_context' => [
+            'request_input' => $original->original_request_input,
+            'request_tools' => $original->original_request_tools,
+        ],
+        'mcp_approval_requests' => $requests,
+    ]);
+
+    expect(McpToolApproval::query()->where('openai_response_id', 'resp_parallel_batch')->pluck('status')->all())
+        ->toBe(['failed', 'failed']);
+    $this->getJson("/meeting-captures/{$capture->id}/mcp-events")
+        ->assertOk()
+        ->assertJsonCount(2, 'events')
+        ->assertJsonPath('events.0.event_type', 'mcp.approval.failed')
+        ->assertJsonPath('events.1.event_type', 'mcp.approval.failed');
 });

@@ -106,6 +106,36 @@ it('requires a server-side OpenAI key for Recall Responses analysis', function (
         ->toThrow(MissingOpenAIKeyException::class);
 });
 
+it('only keeps parallel tool calls when the analysis cannot require approval', function (array $tools, bool $parallel) {
+    Http::fake(fn () => Http::response([
+        'id' => 'resp_serial_policy',
+        'status' => 'completed',
+        'model' => 'gpt-test',
+        'output' => [],
+    ]));
+    [$service, $delivery] = responsesServiceForTest(mockApiKey(), $tools);
+
+    $service->analyze($delivery);
+
+    Http::assertSent(fn ($request) => $request->data()['parallel_tool_calls'] === $parallel);
+})->with([
+    'no remote tools' => [[], true],
+    'trusted read-only tools' => [[[
+        'type' => 'mcp',
+        'server_label' => 'docs',
+        'server_url' => 'https://example.com/mcp',
+        'allowed_tools' => ['search_docs'],
+        'require_approval' => 'never',
+    ]], true],
+    'selective approvals' => [[[
+        'type' => 'mcp',
+        'server_label' => 'crm',
+        'server_url' => 'https://example.com/mcp',
+        'allowed_tools' => ['search_contacts', 'update_contact'],
+        'require_approval' => ['never' => ['tool_names' => ['search_contacts']]],
+    ]], false],
+]);
+
 it('round trips MCP list and hosted tool search items across stateless Recall turns', function () {
     $responseTools = [
         ['type' => 'tool_search'],
@@ -186,6 +216,7 @@ it('requests encrypted reasoning and returns complete stateless approval history
     Http::fake([
         'api.openai.com/v1/responses' => function ($request) {
             expect($request->data()['include'])->toBe(['reasoning.encrypted_content'])
+                ->and($request->data()['parallel_tool_calls'])->toBeFalse()
                 ->and($request->data()['store'])->toBeFalse();
 
             return Http::response([

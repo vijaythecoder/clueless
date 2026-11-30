@@ -139,7 +139,7 @@ APP_DEBUG=false DB_CONNECTION=nativephp RECALL_INGRESS_ONLY=true php artisan ser
 POST /api/recall/webhooks
 ```
 
-This restriction applies regardless of the request's `Host` header. Hostname filtering on the normal application is an additional guard, not a substitute for the dedicated ingress process.
+This restriction applies regardless of the request's `Host` header. The NativePHP listener requires its desktop session credential even if a proxy rewrites `Host`. Use the dedicated ingress process for public webhook traffic.
 
 Do not omit `DB_CONNECTION=nativephp` during desktop development. A plain Artisan process otherwise defaults to `database/database.sqlite`, while NativePHP rewrites its active connection to `database/nativephp.sqlite`; valid webhooks would then fail to find the bot's capture session.
 

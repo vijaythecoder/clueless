@@ -71,6 +71,46 @@ it('preserves local routes', function () {
         ->assertOk();
 });
 
+it('requires the running desktop session credential independently of the request host', function () {
+    $previousRunning = getenv('NATIVEPHP_RUNNING', true);
+    $previousSecret = getenv('NATIVEPHP_SECRET', true);
+
+    try {
+        Config::set('nativephp-internal.running', false);
+        Config::set('nativephp-internal.secret', 'previous-desktop-secret');
+        putenv('NATIVEPHP_RUNNING=true');
+        putenv('NATIVEPHP_SECRET=current-desktop-secret');
+
+        $this->get('http://localhost/recall-webhook-boundary-test')->assertNotFound();
+        $this->get('http://another-host.test/recall-webhook-boundary-test')->assertNotFound();
+        $this->post('http://recall-tunnel.test/api/recall/webhooks')->assertNotFound();
+
+        $this->get('http://127.0.0.1/recall-webhook-boundary-test', [
+            'X-NativePHP-Secret' => 'previous-desktop-secret',
+        ])->assertNotFound();
+
+        $this->get('http://127.0.0.1/recall-webhook-boundary-test', [
+            'X-NativePHP-Secret' => 'current-desktop-secret',
+        ])->assertOk();
+
+        $this->withUnencryptedCookie('_php_native', 'current-desktop-secret')
+            ->get('http://localhost/recall-webhook-boundary-test')
+            ->assertOk();
+
+        putenv('NATIVEPHP_SECRET');
+        $this->get('http://127.0.0.1/recall-webhook-boundary-test', [
+            'X-NativePHP-Secret' => 'previous-desktop-secret',
+        ])->assertNotFound();
+    } finally {
+        $previousRunning === false
+            ? putenv('NATIVEPHP_RUNNING')
+            : putenv('NATIVEPHP_RUNNING='.$previousRunning);
+        $previousSecret === false
+            ? putenv('NATIVEPHP_SECRET')
+            : putenv('NATIVEPHP_SECRET='.$previousSecret);
+    }
+});
+
 it('rejects content length above one mebibyte', function () {
     $request = Request::create('/api/recall/webhooks', 'POST', [], [], [], [
         'CONTENT_LENGTH' => '1048577',

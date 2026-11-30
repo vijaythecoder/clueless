@@ -97,7 +97,11 @@ it('verifies the untouched body before decoding', function () {
     expect(ProviderEvent::count())->toBe(0);
 });
 
-it('persists valid events and returns 204', function () {
+it('persists valid events through the dedicated ingress listener and returns 204', function () {
+    Config::set('services.recall.ingress_only', true);
+    Config::set('services.recall.tunnel_host', 'recall-tunnel.test');
+
+    $this->post('/api/recall/webhooks')->assertUnauthorized();
     postRecallWebhook($this, 'transcript-final', 'wh_final_1')->assertNoContent();
 
     expect(ProviderEvent::count())->toBe(1)

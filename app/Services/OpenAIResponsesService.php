@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\McpApprovalOutcomeUnknownException;
+use App\Exceptions\McpParallelApprovalsException;
 use App\Exceptions\MissingOpenAIKeyException;
 use App\Exceptions\OpenAIResponsesException;
 use App\Models\McpToolApproval;
@@ -108,7 +109,9 @@ final class OpenAIResponsesService
             'input' => $input,
             'tools' => $tools,
             'tool_choice' => 'auto',
-            'parallel_tool_calls' => true,
+            'parallel_tool_calls' => collect($mcpTools)->every(
+                fn (array $tool): bool => ($tool['require_approval'] ?? 'always') === 'never',
+            ),
             'reasoning' => [
                 'effort' => config('openai.recall_analysis.reasoning_effort'),
             ],
@@ -164,12 +167,6 @@ final class OpenAIResponsesService
         McpToolApproval $approval,
         bool $approve,
     ): array {
-        $apiKey = $this->apiKeyService->getApiKey();
-
-        if (! $apiKey) {
-            throw new MissingOpenAIKeyException;
-        }
-
         $approval->loadMissing('capture', 'delivery');
         $capture = $approval->capture;
         $delivery = $approval->delivery;
@@ -191,10 +188,19 @@ final class OpenAIResponsesService
         $originalOutput = $approval->original_response_output;
         $tools = $approval->original_request_tools;
 
+        $pendingApprovals = is_array($originalInput) && is_array($originalOutput)
+            ? $this->pendingApprovalRequestIds([...$originalInput, ...$originalOutput])
+            : [];
+
+        if (count($pendingApprovals) > 1) {
+            throw new McpParallelApprovalsException;
+        }
+
         if (
             ! is_array($originalInput)
             || ! is_array($originalOutput)
             || ! is_array($tools)
+            || $pendingApprovals !== [$approval->approval_request_id]
             || ! $this->containsApprovalRequest($originalOutput, $approval)
         ) {
             throw new OpenAIResponsesException(
@@ -202,6 +208,12 @@ final class OpenAIResponsesService
                 409,
                 ['error' => ['type' => 'invalid_mcp_approval_context']],
             );
+        }
+
+        $apiKey = $this->apiKeyService->getApiKey();
+
+        if (! $apiKey) {
+            throw new MissingOpenAIKeyException;
         }
 
         $mcpTools = collect($tools)->where('type', 'mcp')->values()->all();
@@ -225,7 +237,7 @@ final class OpenAIResponsesService
                 'input' => $input,
                 'tools' => $tools,
                 'tool_choice' => 'auto',
-                'parallel_tool_calls' => true,
+                'parallel_tool_calls' => false,
                 'reasoning' => [
                     'effort' => config('openai.recall_analysis.reasoning_effort'),
                 ],
@@ -313,6 +325,28 @@ final class OpenAIResponsesService
     private function approvalFailureIsAmbiguous(int $status): bool
     {
         return ! in_array($status, [400, 401, 403, 404, 405, 406, 413, 415, 422], true);
+    }
+
+    private function pendingApprovalRequestIds(array $input): array
+    {
+        $pending = [];
+
+        foreach ($input as $item) {
+            if (($item['type'] ?? null) === 'mcp_approval_request') {
+                $pending[] = $item['id'] ?? null;
+            }
+
+            if (($item['type'] ?? null) === 'mcp_approval_response'
+                && is_string($item['approval_request_id'] ?? null)
+                && is_bool($item['approve'] ?? null)) {
+                $index = array_search($item['approval_request_id'], $pending, true);
+                if ($index !== false) {
+                    unset($pending[$index]);
+                }
+            }
+        }
+
+        return array_values($pending);
     }
 
     private function containsApprovalRequest(

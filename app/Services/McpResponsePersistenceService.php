@@ -12,6 +12,8 @@ use Illuminate\Support\Facades\DB;
 
 final class McpResponsePersistenceService
 {
+    public const PARALLEL_APPROVAL_FAILURE = 'parallel_mcp_approvals_unsupported';
+
     public function __construct(
         private readonly SalesToolRegistry $tools,
         private readonly MeetingAnalysisContextService $analysisContext,
@@ -125,7 +127,10 @@ final class McpResponsePersistenceService
                 ]);
             }
 
-            foreach ($response['mcp_approval_requests'] ?? [] as $item) {
+            $requests = $response['mcp_approval_requests'] ?? [];
+            $hasParallelApprovals = count($requests) > 1;
+
+            foreach ($requests as $item) {
                 $config = $this->configFor($item['server_label']);
                 $approvalContext = is_array($response['approval_context'] ?? null)
                     ? $response['approval_context']
@@ -160,6 +165,14 @@ final class McpResponsePersistenceService
                     ],
                 );
 
+                if ($hasParallelApprovals) {
+                    if ($approval->status === 'pending') {
+                        $events[] = $this->failParallelApproval($approval);
+                    }
+
+                    continue;
+                }
+
                 $events[] = $this->event([
                     'capture' => $capture,
                     'delivery' => $delivery,
@@ -189,6 +202,24 @@ final class McpResponsePersistenceService
 
             return array_values(array_filter($events));
         });
+    }
+
+    public function failParallelApproval(McpToolApproval $approval): McpEvent
+    {
+        $approval->update([
+            'status' => 'failed',
+            'processing_token' => null,
+            'processing_started_at' => null,
+            'failure_code' => self::PARALLEL_APPROVAL_FAILURE,
+            'decided_at' => now(),
+        ]);
+
+        return $this->recordApprovalTerminalEvent(
+            $approval,
+            'mcp.approval.failed',
+            'failed',
+            self::PARALLEL_APPROVAL_FAILURE,
+        );
     }
 
     public function recordApprovalResolution(

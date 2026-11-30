@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\McpApprovalOutcomeUnknownException;
+use App\Exceptions\McpParallelApprovalsException;
 use App\Exceptions\MissingOpenAIKeyException;
 use App\Exceptions\OpenAIResponsesException;
 use App\Models\McpToolApproval;
@@ -134,6 +135,25 @@ final class McpApprovalWorkflowService
 
         try {
             $result = $this->responses->continueApproval($approval, $approve);
+        } catch (McpParallelApprovalsException) {
+            DB::transaction(function () use ($approval, $claim): void {
+                $locked = McpToolApproval::query()
+                    ->whereKey($approval->id)
+                    ->where('status', 'processing')
+                    ->where('processing_token', $claim['token'])
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($locked !== null) {
+                    $this->mcpPersistence->failParallelApproval($locked);
+                }
+            });
+
+            throw new OpenAIResponsesException(
+                'This response requested multiple MCP approvals and cannot be continued safely.',
+                409,
+                ['error' => ['type' => McpResponsePersistenceService::PARALLEL_APPROVAL_FAILURE]],
+            );
         } catch (MissingOpenAIKeyException|OpenAIResponsesException $exception) {
             $this->releaseDeterministicFailure($approval, (string) $claim['token']);
 

@@ -14,7 +14,11 @@ final class RestrictRecallTunnelHost
         $tunnelHost = $this->normalizeHost(config('services.recall.tunnel_host'));
         $host = $this->normalizeHost($request->headers->get('Host'));
 
-        if (! $ingressOnly && ($tunnelHost === '' || $this->isLocalHost($host) || $host !== $tunnelHost)) {
+        if (! $ingressOnly && ! $this->isAllowedApplicationRequest($request)) {
+            return response('', 404);
+        }
+
+        if (! $ingressOnly && ($tunnelHost === '' || $host !== $tunnelHost)) {
             return $next($request);
         }
 
@@ -27,21 +31,31 @@ final class RestrictRecallTunnelHost
 
     private function isIngressOnly(): bool
     {
-        $processMarker = getenv('RECALL_INGRESS_ONLY');
-
-        return ($processMarker !== false && filter_var($processMarker, FILTER_VALIDATE_BOOLEAN))
+        return filter_var(getenv('RECALL_INGRESS_ONLY', true), FILTER_VALIDATE_BOOLEAN)
             || (bool) config('services.recall.ingress_only', false);
     }
 
-    private function isLocalHost(string $host): bool
+    private function isAllowedApplicationRequest(Request $request): bool
     {
-        $nativePhpHost = parse_url((string) config('nativephp-internal.api_url'), PHP_URL_HOST);
+        $runningInNativeProcess = filter_var(getenv('NATIVEPHP_RUNNING', true), FILTER_VALIDATE_BOOLEAN);
 
-        return in_array($host, [
-            '127.0.0.1',
-            'localhost',
-            $this->normalizeHost(is_string($nativePhpHost) ? $nativePhpHost : null),
-        ], true);
+        if (! $runningInNativeProcess && ! config('nativephp-internal.running', false)) {
+            return true;
+        }
+
+        $secret = $runningInNativeProcess
+            ? getenv('NATIVEPHP_SECRET', true)
+            : config('nativephp-internal.secret');
+
+        if (! is_string($secret) || $secret === '') {
+            return false;
+        }
+
+        $header = $request->headers->get('X-NativePHP-Secret');
+        $cookie = $request->cookie('_php_native');
+
+        return (is_string($header) && hash_equals($secret, $header))
+            || (is_string($cookie) && hash_equals($secret, $cookie));
     }
 
     private function normalizeHost(mixed $host): string
