@@ -12,8 +12,10 @@ use App\Models\MeetingCaptureSession;
 use App\Rules\TeamsMeetingUrl;
 use App\Services\Recall\RecallCaptureProvider;
 use App\Services\Recall\RecallCredentialService;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Throwable;
@@ -41,22 +43,48 @@ final class MeetingCaptureService
     public function startWithConversation(array $attributes): array
     {
         $provider = MeetingProvider::from($attributes['provider']);
-        $idempotencyKey = $attributes['idempotency_key'];
-        $meetingUrl = null;
+        $meetingUrl = $provider === MeetingProvider::Recall
+            ? $this->canonicalMeetingUrl($attributes['meeting_url'] ?? null)
+            : null;
+        $meetingUrlHash = $meetingUrl === null ? null : hash('sha256', $meetingUrl);
+        $reserve = fn (): array => $this->findOrCreateConversationCapture($attributes, $provider, $meetingUrlHash);
 
-        if ($provider === MeetingProvider::Recall) {
-            $meetingUrl = $this->canonicalMeetingUrl($attributes['meeting_url'] ?? null);
+        try {
+            [$capture, $created] = $meetingUrlHash === null
+                ? $reserve()
+                : Cache::lock("recall-meeting-capture:{$meetingUrlHash}", 30)->block(5, $reserve);
+        } catch (LockTimeoutException) {
+            throw new RecallApiException('Recall bot creation is busy. Please retry.', 'recall_create_busy');
         }
 
-        $existing = MeetingCaptureSession::query()
-            ->where('idempotency_key', $idempotencyKey)
-            ->first();
+        // Provider requests happen after releasing the meeting lock. They use the original capture's key.
+        $capture = $created && $meetingUrl !== null
+            ? $this->startRecall($capture->conversation, $meetingUrl, $capture->idempotency_key)
+            : $this->resumeExistingCapture($capture, $provider, $meetingUrl);
+
+        return ['capture' => $capture, 'created' => $created];
+    }
+
+    /** @return array{MeetingCaptureSession, bool} */
+    private function findOrCreateConversationCapture(array $attributes, MeetingProvider $provider, ?string $meetingUrlHash): array
+    {
+        $idempotencyKey = $attributes['idempotency_key'];
+        $byIdempotencyKey = MeetingCaptureSession::query()->where('idempotency_key', $idempotencyKey);
+        $existing = $byIdempotencyKey->first();
+
+        if ($existing === null && $meetingUrlHash !== null) {
+            // A new desktop invocation can have a new key while the same Teams meeting is still open.
+            $existing = MeetingCaptureSession::query()
+                ->where('provider', MeetingProvider::Recall->value)
+                ->where('meeting_url_hash', $meetingUrlHash)
+                ->whereNotIn('status', [MeetingCaptureStatus::Ended->value, MeetingCaptureStatus::Failed->value])
+                ->latest()
+                ->orderByDesc('id')
+                ->first();
+        }
 
         if ($existing !== null) {
-            return [
-                'capture' => $this->resumeExistingCapture($existing, $provider, $meetingUrl),
-                'created' => false,
-            ];
+            return [$existing, false];
         }
 
         if ($provider === MeetingProvider::Recall) {
@@ -64,12 +92,7 @@ final class MeetingCaptureService
         }
 
         try {
-            [$conversation, $capture] = DB::transaction(function () use (
-                $attributes,
-                $provider,
-                $idempotencyKey,
-                $meetingUrl,
-            ): array {
+            $capture = DB::transaction(function () use ($attributes, $provider, $idempotencyKey, $meetingUrlHash): MeetingCaptureSession {
                 $conversation = ConversationSession::query()->create([
                     'user_id' => null,
                     'started_at' => now(),
@@ -77,40 +100,30 @@ final class MeetingCaptureService
                     'customer_name' => $attributes['customer_name'] ?? null,
                     'customer_company' => $attributes['customer_company'] ?? null,
                 ]);
-                $capture = MeetingCaptureSession::query()->create([
+
+                return MeetingCaptureSession::query()->create([
                     'conversation_session_id' => $conversation->id,
                     'provider' => $provider,
                     'platform' => $provider === MeetingProvider::Recall ? 'teams' : 'local',
                     'status' => $provider === MeetingProvider::Recall
                         ? MeetingCaptureStatus::Creating
                         : MeetingCaptureStatus::Active,
-                    'meeting_url_hash' => $meetingUrl === null ? null : hash('sha256', $meetingUrl),
+                    'meeting_url_hash' => $meetingUrlHash,
                     'idempotency_key' => $idempotencyKey,
                     'started_at' => $provider === MeetingProvider::Local ? now() : null,
                 ]);
-
-                return [$conversation, $capture];
             });
         } catch (QueryException $exception) {
-            $existing = MeetingCaptureSession::query()
-                ->where('idempotency_key', $idempotencyKey)
-                ->first();
+            $existing = $byIdempotencyKey->first();
 
             if ($existing === null) {
                 throw $exception;
             }
 
-            return [
-                'capture' => $this->resumeExistingCapture($existing, $provider, $meetingUrl),
-                'created' => false,
-            ];
+            return [$existing, false];
         }
 
-        if ($provider === MeetingProvider::Recall) {
-            $capture = $this->startRecall($conversation, $meetingUrl, $idempotencyKey);
-        }
-
-        return ['capture' => $capture, 'created' => true];
+        return [$capture, true];
     }
 
     public function startRecall(

@@ -4,6 +4,7 @@ use App\Enums\MeetingCaptureStatus;
 use App\Enums\MeetingProvider;
 use App\Models\ConversationSession;
 use App\Models\MeetingCaptureSession;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Config;
@@ -126,6 +127,92 @@ it('replays start idempotently', function () {
         ->and(MeetingCaptureSession::query()->count())->toBe(1);
 
     Http::assertSentCount(2);
+});
+
+it('reconciles a timed out Recall create when a restarted client retries with a new key', function () {
+    $originalKey = (string) str()->uuid();
+    $createAttempts = 0;
+    $lookupKeys = [];
+    Http::swap(new Factory);
+    Http::fake(['https://us-west-2.recall.test/api/v1/bot/*' => function (Request $request) use ($originalKey, &$createAttempts, &$lookupKeys) {
+        if ($request->method() === 'POST') {
+            $createAttempts++;
+
+            throw new ConnectionException('connection timed out');
+        }
+
+        parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
+        $lookupKeys[] = $query['metadata__clueless_idempotency_key'] ?? null;
+
+        if (count($lookupKeys) < 4) {
+            return Http::response(['results' => []]);
+        }
+
+        return Http::response(['results' => [[
+            'id' => 'bot-recovered-after-timeout',
+            'status' => 'joining_call',
+            'metadata' => ['clueless_idempotency_key' => $originalKey],
+        ]]]);
+    }]);
+
+    $this->postJson('/meeting-captures', [
+        'provider' => 'recall',
+        'meeting_url' => 'https://teams.microsoft.com/l/meetup-join/delayed?context=meeting',
+        'idempotency_key' => $originalKey,
+    ])->assertStatus(502)
+        ->assertJsonPath('error.code', 'recall_create_ambiguous');
+
+    $originalCapture = MeetingCaptureSession::query()->sole();
+    $retry = [
+        'provider' => 'recall',
+        'meeting_url' => 'HTTPS://TEAMS.MICROSOFT.COM:443/l/meetup-join/delayed?context=meeting#invite',
+        'idempotency_key' => (string) str()->uuid(),
+    ];
+
+    $this->postJson('/meeting-captures', $retry)
+        ->assertStatus(502)
+        ->assertJsonPath('error.code', 'recall_create_ambiguous');
+
+    expect($createAttempts)->toBe(1);
+
+    $this->postJson('/meeting-captures', $retry)
+        ->assertOk()
+        ->assertJsonPath('capture.id', $originalCapture->id)
+        ->assertJsonPath('capture.conversation_id', $originalCapture->conversation_session_id)
+        ->assertJsonPath('capture.status', 'joining')
+        ->assertJsonPath('capture.failure_code', null);
+
+    expect($originalCapture->refresh()->provider_bot_id)->toBe('bot-recovered-after-timeout')
+        ->and(MeetingCaptureSession::query()->count())->toBe(1)
+        ->and(ConversationSession::query()->count())->toBe(1)
+        ->and($createAttempts)->toBe(1)
+        ->and($lookupKeys)->toBe(array_fill(0, 4, $originalKey));
+});
+
+it('starts a new capture for the same link after an earlier capture ended', function () {
+    $meetingUrl = 'https://teams.microsoft.com/l/meetup-join/recurring-meeting';
+    $endedCapture = MeetingCaptureSession::query()->create([
+        'conversation_session_id' => ConversationSession::factory()->create()->id,
+        'provider' => MeetingProvider::Recall,
+        'provider_bot_id' => 'bot-ended',
+        'platform' => 'teams',
+        'status' => MeetingCaptureStatus::Ended,
+        'meeting_url_hash' => hash('sha256', $meetingUrl),
+        'idempotency_key' => (string) str()->uuid(),
+        'ended_at' => now(),
+    ]);
+
+    $response = $this->postJson('/meeting-captures', [
+        'provider' => 'recall',
+        'meeting_url' => $meetingUrl,
+        'idempotency_key' => (string) str()->uuid(),
+    ])->assertCreated();
+
+    expect($response->json('capture.id'))->not->toBe($endedCapture->id)
+        ->and($response->json('capture.conversation_id'))->not->toBe($endedCapture->conversation_session_id)
+        ->and(MeetingCaptureSession::query()->count())->toBe(2)
+        ->and(ConversationSession::query()->count())->toBe(2);
+    expect(Http::recorded(fn (Request $request): bool => $request->method() === 'POST'))->toHaveCount(1);
 });
 
 it('stops idempotently', function () {
