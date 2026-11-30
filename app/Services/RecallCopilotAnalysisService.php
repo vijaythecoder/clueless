@@ -19,6 +19,7 @@ final class RecallCopilotAnalysisService
         private readonly MeetingAnalysisDeliveryService $deliveries,
         private readonly MeetingAnalysisContextService $analysisContext,
         private readonly ConversationPersistenceService $persistence,
+        private readonly McpResponsePersistenceService $mcpPersistence,
     ) {}
 
     /**
@@ -54,7 +55,8 @@ final class RecallCopilotAnalysisService
 
         try {
             $result = $this->responses->analyze($delivery);
-            $uiTools = $this->persistToolCalls(
+            $this->mcpPersistence->persist($capture, $delivery, $result);
+            $uiTools = $this->persistResponseToolCalls(
                 $capture,
                 $delivery,
                 $result,
@@ -107,7 +109,7 @@ final class RecallCopilotAnalysisService
      * @param  array<int, array{name: string, call_id: string, arguments: array<string, mixed>}>  $calls
      * @return array<int, array<string, mixed>>
      */
-    private function persistToolCalls(
+    public function persistResponseToolCalls(
         MeetingCaptureSession $capture,
         MeetingAnalysisDelivery $delivery,
         array $response,
@@ -147,7 +149,22 @@ final class RecallCopilotAnalysisService
         }
 
         if ($insights !== []) {
-            $this->persistence->persistInsights($session, $insights);
+            $persisted = $this->persistence->persistInsights($session, $insights);
+            $canonicalCallIds = collect($persisted)
+                ->filter(fn (ConversationInsight $insight): bool => ! is_int(
+                    $insight->metadata['superseded_by_insight_id'] ?? null,
+                ))
+                ->pluck('tool_call_id')
+                ->filter()
+                ->all();
+            $uiTools = collect($uiTools)
+                ->filter(fn (array $tool): bool => in_array(
+                    $tool['call_id'],
+                    $canonicalCallIds,
+                    true,
+                ))
+                ->values()
+                ->all();
         }
 
         return $uiTools;
@@ -225,6 +242,7 @@ final class RecallCopilotAnalysisService
         $evidenceIds = in_array($name, ['capture_pain_point', 'capture_discussion_topic'], true)
             ? $args['evidence_item_ids']
             : $allowedEvidenceIds;
+        $mcpProvenance = $this->mcpProvenance($response);
 
         return [
             'insight' => $insight,
@@ -236,6 +254,7 @@ final class RecallCopilotAnalysisService
                     'analysisDeliveryId' => $delivery->id,
                     'evidenceItemIds' => $evidenceIds,
                     'evidenceItemDeliveryIds' => array_fill_keys($evidenceIds, $delivery->id),
+                    'mcpProvenance' => $mcpProvenance,
                 ],
             ],
         ];
@@ -337,6 +356,7 @@ final class RecallCopilotAnalysisService
                 'openai_usage' => $response['usage'],
                 'provider_item_id' => $delivery->transcript?->provider_item_id,
                 'analysis_driver' => 'responses',
+                'mcp_provenance' => $this->mcpProvenance($response),
             ],
             ...(in_array($name, ['capture_pain_point', 'capture_discussion_topic'], true)
                 ? [
@@ -357,6 +377,7 @@ final class RecallCopilotAnalysisService
             ->get()
             ->filter(fn (ConversationInsight $insight): bool => ($insight->metadata['analysis_delivery_id'] ?? null) === $delivery->id
                 && ($insight->metadata['analysis_driver'] ?? null) === 'responses'
+                && ! is_int($insight->metadata['superseded_by_insight_id'] ?? null)
             );
         $allowedEvidenceIds = $this->analysisContext
             ->snapshotEvidenceItemIds($delivery)
@@ -403,6 +424,7 @@ final class RecallCopilotAnalysisService
                 'analysisDeliveryId' => $delivery->id,
                 'evidenceItemIds' => $evidenceIds,
                 'evidenceItemDeliveryIds' => array_fill_keys($evidenceIds, $delivery->id),
+                'mcpProvenance' => $insight->metadata['mcp_provenance'] ?? [],
             ],
         ];
     }
@@ -420,5 +442,19 @@ final class RecallCopilotAnalysisService
             'discussion_topic' => 'capture_discussion_topic',
             default => throw new \UnexpectedValueException('Unsupported persisted copilot card.'),
         };
+    }
+
+    private function mcpProvenance(array $response): array
+    {
+        return collect($response['mcp_calls'] ?? [])
+            ->map(fn (array $call): array => [
+                'openai_item_id' => $call['id'],
+                'server_label' => $call['server_label'],
+                'tool_name' => $call['name'],
+                'call_id' => $call['call_id'],
+                'status' => $call['error'] === null ? 'completed' : 'failed',
+            ])
+            ->values()
+            ->all();
     }
 }

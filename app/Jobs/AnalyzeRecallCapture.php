@@ -2,9 +2,11 @@
 
 namespace App\Jobs;
 
+use App\Enums\MeetingCaptureStatus;
 use App\Models\MeetingAnalysisDelivery;
 use App\Models\MeetingCaptureSession;
 use App\Services\MeetingAnalysisDeliveryService;
+use App\Services\RecallAnalysisTurnPlanner;
 use App\Services\RecallCopilotAnalysisService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -39,6 +41,7 @@ final class AnalyzeRecallCapture implements ShouldQueue
     }
 
     public function handle(
+        RecallAnalysisTurnPlanner $planner,
         MeetingAnalysisDeliveryService $deliveries,
         RecallCopilotAnalysisService $analysis,
     ): void {
@@ -51,6 +54,12 @@ final class AnalyzeRecallCapture implements ShouldQueue
         if (! $capture) {
             return;
         }
+
+        $planner->plan(
+            $capture,
+            PHP_INT_MAX,
+            $capture->status === MeetingCaptureStatus::Ended,
+        );
 
         do {
             $claim = $deliveries->claim($capture, PHP_INT_MAX);

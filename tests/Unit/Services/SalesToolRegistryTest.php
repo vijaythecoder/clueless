@@ -99,6 +99,12 @@ test('public configs preserve renderer secrecy', function () {
         'server_url' => 'https://example.com/mcp',
         'authorization' => 'oauth-secret-token',
         'headers' => ['X-Private-Key' => 'private-header-secret'],
+        'oauth_refresh_token' => 'oauth-refresh-secret',
+        'oauth_metadata' => [
+            'provider' => 'example',
+            'account_label' => 'Sales',
+            'client_secret' => 'metadata-secret',
+        ],
         'allowed_tools' => ['search'],
         'require_approval' => 'never',
         'is_enabled' => true,
@@ -112,8 +118,16 @@ test('public configs preserve renderer secrecy', function () {
         ->not->toHaveKeys(['authorization', 'headers'])
         ->and($config['has_authorization'])->toBeTrue()
         ->and($config['has_headers'])->toBeTrue()
+        ->and($config['has_oauth_refresh_token'])->toBeTrue()
+        ->and($config['oauth_metadata'])->toBe([
+            'provider' => 'example',
+            'account_label' => 'Sales',
+        ])
         ->and($encoded)->not->toContain('oauth-secret-token')
         ->and($encoded)->not->toContain('private-header-secret');
+    expect($encoded)
+        ->not->toContain('oauth-refresh-secret')
+        ->not->toContain('metadata-secret');
 });
 
 test('UI function tools use closed schemas supported by Realtime', function () {
@@ -220,7 +234,7 @@ test('server labels are unique across all configs and ignore the current model o
         'server_label' => 'shared_label',
         'server_url' => 'https://example.net/mcp',
         'allowed_tools' => ['search'],
-        'require_approval' => 'never',
+        'require_approval' => 'always',
         'is_enabled' => true,
         'is_read_only' => true,
     ];
@@ -229,4 +243,113 @@ test('server labels are unique across all configs and ignore the current model o
         ->toThrow(ValidationException::class)
         ->and($this->registry->validateConfig($payload, $existing)['server_label'])
         ->toBe('shared_label');
+});
+
+test('remote MCP URLs must use HTTPS without embedded credentials', function () {
+    expect(fn () => $this->registry->validateDiscoveryConfig([
+        'server_label' => 'unsafe',
+        'server_url' => 'http://user:secret@example.com/mcp',
+    ]))->toThrow(ValidationException::class);
+});
+
+test('approval bypass requires an attested trusted read-only capability', function () {
+    $connection = [
+        'server_label' => 'trusted_docs',
+        'server_url' => 'https://example.com/mcp',
+    ];
+    $snapshot = $this->registry->buildCapabilitySnapshot($connection, [[
+        'name' => 'search_docs',
+        'description' => 'Search docs.',
+        'input_schema' => ['type' => 'object'],
+        'annotations' => [
+            'readOnlyHint' => true,
+            'destructiveHint' => false,
+        ],
+    ]]);
+    $payload = [
+        'name' => 'Trusted Docs',
+        ...$connection,
+        'allowed_tools' => ['search_docs'],
+        'require_approval' => 'never',
+        'is_enabled' => true,
+        'trust_status' => 'trusted',
+        'capability_snapshot' => $snapshot,
+        'capability_attestation' => $this->registry->attestCapabilitySnapshot($snapshot),
+    ];
+
+    expect($this->registry->validateConfig($payload))
+        ->toMatchArray([
+            'require_approval' => 'never',
+            'is_read_only' => true,
+        ]);
+
+    $payload['capability_snapshot']['tools'][0]['annotations']['readOnlyHint'] = false;
+
+    expect(fn () => $this->registry->validateConfig($payload))
+        ->toThrow(ValidationException::class);
+});
+
+test('capability trust is bound to the credentials used during discovery', function () {
+    $connection = [
+        'server_label' => 'private_docs',
+        'server_url' => 'https://example.com/mcp',
+        'authorization' => 'first-token',
+        'headers' => ['X-Tenant' => 'sales'],
+        'oauth_scopes' => ['documents.read'],
+    ];
+    $snapshot = $this->registry->buildCapabilitySnapshot($connection, [[
+        'name' => 'search_docs',
+        'annotations' => ['readOnlyHint' => true, 'destructiveHint' => false],
+    ]]);
+    $payload = [
+        'name' => 'Private Docs',
+        ...$connection,
+        'allowed_tools' => ['search_docs'],
+        'require_approval' => 'never',
+        'is_enabled' => true,
+        'trust_status' => 'trusted',
+        'capability_snapshot' => $snapshot,
+        'capability_attestation' => $this->registry->attestCapabilitySnapshot($snapshot),
+    ];
+
+    expect($this->registry->validateConfig($payload)['is_read_only'])->toBeTrue();
+
+    $payload['authorization'] = 'replacement-token';
+
+    expect(fn () => $this->registry->validateConfig($payload))
+        ->toThrow(ValidationException::class);
+});
+
+test('Responses-only MCP fields never leak into Realtime tool definitions', function () {
+    $connection = [
+        'server_label' => 'deferred_docs',
+        'server_url' => 'https://example.com/mcp',
+    ];
+    $snapshot = $this->registry->buildCapabilitySnapshot($connection, [[
+        'name' => 'search_docs',
+        'annotations' => ['readOnlyHint' => true, 'destructiveHint' => false],
+    ]]);
+    $config = McpToolConfig::create([
+        'name' => 'Deferred Docs',
+        ...$connection,
+        'server_description' => 'Search product knowledge.',
+        'defer_loading' => true,
+        'trust_status' => 'trusted',
+        'allowed_tools' => ['search_docs'],
+        'require_approval' => 'never',
+        'is_enabled' => true,
+        'is_read_only' => true,
+        'capability_snapshot' => $snapshot,
+        'capability_attestation' => $this->registry->attestCapabilitySnapshot($snapshot),
+    ]);
+
+    expect($this->registry->realtimeTool($config))
+        ->not->toHaveKeys(['defer_loading', 'server_description'])
+        ->and($this->registry->responsesTool($config))
+        ->toMatchArray([
+            'defer_loading' => true,
+            'server_description' => 'Search product knowledge.',
+        ])
+        ->and($this->registry->recallResponsesTools()[0])
+        ->toBe(['type' => 'tool_search']);
 });

@@ -84,7 +84,7 @@ it('starts Recall and local captures with safe responses', function () {
         ->assertJsonPath('capture.status', 'creating')
         ->assertJsonStructure([
             'capture' => ['id', 'conversation_id', 'provider', 'status', 'failure_code', 'failure_message'],
-            'links' => ['events', 'stop', 'claim_analysis'],
+            'links' => ['events', 'stop', 'claim_analysis', 'insights', 'mcp_events'],
         ]);
 
     expect($recall->getContent())

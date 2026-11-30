@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { resolve } from 'node:path';
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 
+import { createLocalTranscriptOutbox } from '../../../resources/js/local-transcript-outbox.js';
 import { createNativePhpExtension } from '../../../resources/js/nativephp-extension.js';
 
 function createExtension(overrides = {}) {
@@ -136,6 +141,114 @@ test('permission bridge rejects capabilities outside its allowlist', async () =>
     const { extension } = createExtension();
 
     await assert.rejects(extension.ipcHandlers['nativephp:permissions:check']({}, 'filesystem'), /Unsupported permission/);
+});
+
+function createTranscriptJournalHarness(userData, port) {
+    const app = new EventEmitter();
+    app.getPath = (name) => {
+        assert.equal(name, 'userData');
+        return userData;
+    };
+    const senderFrame = { url: `http://127.0.0.1:${port}/realtime-agent?_windowId=main` };
+    const sender = new EventEmitter();
+    sender.mainFrame = senderFrame;
+    const window = { webContents: sender };
+    const { extension } = createExtension({
+        app,
+        BrowserWindow: { fromWebContents: (candidate) => (candidate === sender ? window : null) },
+    });
+    extension.beforeReady();
+    app.emit('browser-window-created', {}, window);
+    sender.emit('did-navigate', {}, senderFrame.url);
+
+    const event = { sender, senderFrame };
+    return { handlers: extension.ipcHandlers, event };
+}
+
+const finalizedTranscript = {
+    speaker: 'customer',
+    source_stream: 'customer',
+    text: 'The first finalized turn',
+    spoken_at: 100,
+    openai_item_id: 'item-1',
+    status: 'final',
+    group_id: 'customer-item-1',
+};
+
+test('a finalized turn remains on disk after its writer process is killed', async (context) => {
+    const directory = await mkdtemp(join(tmpdir(), 'clueless-transcript-crash-'));
+    context.after(() => rm(directory, { recursive: true, force: true }));
+    const moduleUrl = new URL('../../../resources/js/local-transcript-outbox.js', import.meta.url).href;
+    const writer = `
+        import { createLocalTranscriptOutbox } from ${JSON.stringify(moduleUrl)};
+        const [directory, transcript] = process.argv.slice(1);
+        await createLocalTranscriptOutbox(directory).append(42, JSON.parse(transcript));
+        process.kill(process.pid, 'SIGKILL');
+    `;
+
+    await assert.rejects(
+        promisify(execFile)(process.execPath, ['--input-type=module', '--eval', writer, directory, JSON.stringify(finalizedTranscript)]),
+        { signal: 'SIGKILL' },
+    );
+    const records = await createLocalTranscriptOutbox(directory).list();
+    assert.equal(records.length, 1);
+    assert.equal(records[0].sessionId, 42);
+    assert.deepEqual(records[0].transcript, finalizedTranscript);
+});
+
+test('the native transcript journal survives relaunch on a different local port and acknowledges records idempotently', async (context) => {
+    const userData = await mkdtemp(join(tmpdir(), 'clueless-local-transcripts-'));
+    context.after(() => rm(userData, { recursive: true, force: true }));
+    const initial = createTranscriptJournalHarness(userData, 8100);
+    const earlier = { ...finalizedTranscript, text: 'The previous turn', spoken_at: 40, openai_item_id: 'item-0', group_id: 'customer-item-0' };
+
+    assert.deepEqual(await initial.handlers['nativephp:local-transcript:list'](initial.event), []);
+    await initial.handlers['nativephp:local-transcript:append'](initial.event, 42, finalizedTranscript);
+    await initial.handlers['nativephp:local-transcript:append'](initial.event, 17, earlier);
+
+    const [directoryName] = await readdir(userData);
+    const directory = join(userData, directoryName);
+    await writeFile(join(directory, 'uncommitted.tmp'), '{"text":');
+
+    const restarted = createTranscriptJournalHarness(userData, 8101);
+    const records = await restarted.handlers['nativephp:local-transcript:list'](restarted.event);
+    assert.deepEqual(
+        records.map(({ sessionId, transcript }) => ({ sessionId, transcript })),
+        [
+            { sessionId: 17, transcript: earlier },
+            { sessionId: 42, transcript: finalizedTranscript },
+        ],
+    );
+    if (process.platform !== 'win32') {
+        assert.equal((await stat(directory)).mode & 0o777, 0o700);
+        assert.equal((await stat(join(directory, `${records[0].id}.json`))).mode & 0o777, 0o600);
+    }
+
+    const ids = records.map(({ id }) => id);
+    await restarted.handlers['nativephp:local-transcript:acknowledge'](restarted.event, ids);
+    await restarted.handlers['nativephp:local-transcript:acknowledge'](restarted.event, ids);
+    const nextLaunch = createTranscriptJournalHarness(userData, 8102);
+    assert.deepEqual(await nextLaunch.handlers['nativephp:local-transcript:list'](nextLaunch.event), []);
+});
+
+test('the native transcript journal rejects stale origins, child frames, and invalid journal data', async (context) => {
+    const userData = await mkdtemp(join(tmpdir(), 'clueless-local-transcripts-'));
+    context.after(() => rm(userData, { recursive: true, force: true }));
+    const { handlers, event } = createTranscriptJournalHarness(userData, 8100);
+    const list = handlers['nativephp:local-transcript:list'];
+    const append = handlers['nativephp:local-transcript:append'];
+    const acknowledge = handlers['nativephp:local-transcript:acknowledge'];
+
+    await assert.rejects(list({ ...event, senderFrame: { url: event.senderFrame.url } }), /main copilot frame/);
+    await assert.rejects(append(event, 0, finalizedTranscript), /valid conversation session/);
+    await assert.rejects(append(event, 42, { ...finalizedTranscript, status: 'partial' }), /Invalid finalized Local transcript/);
+    await assert.rejects(acknowledge(event, ['../outside']), /Invalid Local transcript journal acknowledgement/);
+
+    event.senderFrame.url = 'http://127.0.0.1:8100/conversations';
+    assert.deepEqual(await list(event), []);
+
+    event.senderFrame.url = 'http://127.0.0.1:8101/realtime-agent?_windowId=main';
+    await assert.rejects(list(event), /main copilot frame/);
 });
 
 function createWindowLifecycleHarness() {

@@ -23,9 +23,13 @@ Route::get('settings/appearance', function () {
 
 Route::get('settings/sales-tools', [McpToolConfigController::class, 'edit'])->name('sales-tools.edit');
 Route::get('/api/sales-tools', [McpToolConfigController::class, 'index'])->name('sales-tools.index');
+Route::post('/api/sales-tools/discover', [McpToolConfigController::class, 'discover'])
+    ->name('sales-tools.discover');
 Route::post('/api/sales-tools', [McpToolConfigController::class, 'store'])->name('sales-tools.store');
 Route::put('/api/sales-tools/{mcpToolConfig}', [McpToolConfigController::class, 'update'])->name('sales-tools.update');
 Route::post('/api/sales-tools/{mcpToolConfig}/test', [McpToolConfigController::class, 'test'])->name('sales-tools.test');
+Route::post('/api/sales-tools/{mcpToolConfig}/test-responses', [McpToolConfigController::class, 'testResponses'])
+    ->name('sales-tools.test-responses');
 Route::delete('/api/sales-tools/{mcpToolConfig}', [McpToolConfigController::class, 'destroy'])->name('sales-tools.destroy');
 
 // Redirect settings to API keys (most important setting)

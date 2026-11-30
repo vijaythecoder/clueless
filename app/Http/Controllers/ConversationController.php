@@ -32,6 +32,7 @@ class ConversationController extends Controller
     {
         $sessions = ConversationSession::query()
             ->with(['user']) // Eager load user relationship
+            ->withCount('transcripts')
             ->orderBy('started_at', 'desc')
             ->paginate(20);
 

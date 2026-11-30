@@ -12,6 +12,7 @@ use App\Models\MeetingCaptureSession;
 use App\Models\MeetingParticipant;
 use App\Services\ApiKeyService;
 use App\Services\CopilotSessionService;
+use App\Services\McpAnalysisContextService;
 use App\Services\MeetingAnalysisContextService;
 use App\Services\OpenAIResponsesService;
 use App\Services\SalesToolRegistry;
@@ -20,7 +21,7 @@ use Illuminate\Support\Facades\Http;
 
 uses(RefreshDatabase::class);
 
-function responsesServiceForTest(?string $apiKey = null): array
+function responsesServiceForTest(?string $apiKey = null, ?array $responseTools = null): array
 {
     $conversation = ConversationSession::factory()->ongoing()->create([
         'customer_name' => 'Ada',
@@ -73,7 +74,7 @@ function responsesServiceForTest(?string $apiKey = null): array
     $sessions = Mockery::mock(CopilotSessionService::class);
     $sessions->shouldReceive('instructionsFor')->andReturn('Silent copilot instructions.');
     $tools = Mockery::mock(SalesToolRegistry::class);
-    $tools->shouldReceive('recallResponsesTools')->andReturn([[
+    $tools->shouldReceive('recallResponsesTools')->andReturn($responseTools ?? [[
         'type' => 'function',
         'name' => 'capture_pain_point',
         'description' => 'Capture pain.',
@@ -87,7 +88,13 @@ function responsesServiceForTest(?string $apiKey = null): array
     $context = new MeetingAnalysisContextService;
 
     return [
-        new OpenAIResponsesService($keys, $sessions, $tools, $context),
+        new OpenAIResponsesService(
+            $keys,
+            $sessions,
+            $tools,
+            $context,
+            new McpAnalysisContextService,
+        ),
         $delivery,
     ];
 }
@@ -97,6 +104,127 @@ it('requires a server-side OpenAI key for Recall Responses analysis', function (
 
     expect(fn () => $service->analyze($delivery))
         ->toThrow(MissingOpenAIKeyException::class);
+});
+
+it('round trips MCP list and hosted tool search items across stateless Recall turns', function () {
+    $responseTools = [
+        ['type' => 'tool_search'],
+        [
+            'type' => 'mcp',
+            'server_label' => 'sales_docs',
+            'server_description' => 'Search sales documentation.',
+            'server_url' => 'https://example.com/mcp',
+            'defer_loading' => true,
+            'allowed_tools' => ['search_docs'],
+            'require_approval' => 'always',
+        ],
+    ];
+    Http::fakeSequence()
+        ->push([
+            'id' => 'resp_first',
+            'status' => 'completed',
+            'model' => 'gpt-5.6-luna',
+            'output' => [
+                [
+                    'id' => 'mcpl_docs',
+                    'type' => 'mcp_list_tools',
+                    'server_label' => 'sales_docs',
+                    'tools' => [[
+                        'name' => 'search_docs',
+                        'description' => 'Search docs.',
+                        'input_schema' => ['type' => 'object'],
+                        'annotations' => ['readOnlyHint' => true],
+                    ]],
+                ],
+                [
+                    'type' => 'tool_search_call',
+                    'execution' => 'server',
+                    'call_id' => null,
+                    'status' => 'completed',
+                    'arguments' => ['paths' => ['sales_docs']],
+                ],
+                [
+                    'type' => 'tool_search_output',
+                    'execution' => 'server',
+                    'call_id' => null,
+                    'status' => 'completed',
+                    'tools' => [[
+                        'type' => 'mcp',
+                        'server_label' => 'sales_docs',
+                        'server_description' => 'Search sales documentation.',
+                        'server_url' => 'https://example.com/mcp',
+                        'defer_loading' => true,
+                    ]],
+                ],
+            ],
+            'usage' => [],
+        ])
+        ->push([
+            'id' => 'resp_second',
+            'status' => 'completed',
+            'model' => 'gpt-5.6-luna',
+            'output' => [],
+            'usage' => [],
+        ]);
+    [$service, $delivery] = responsesServiceForTest(mockApiKey(), $responseTools);
+
+    $service->analyze($delivery);
+    $service->analyze($delivery);
+
+    $requests = Http::recorded();
+    $secondInput = $requests[1][0]->data()['input'];
+
+    expect(collect($secondInput)->pluck('type')->filter()->values()->all())
+        ->toBe([
+            'mcp_list_tools',
+            'tool_search_call',
+            'tool_search_output',
+        ]);
+});
+
+it('requests encrypted reasoning and returns complete stateless approval history', function () {
+    Http::fake([
+        'api.openai.com/v1/responses' => function ($request) {
+            expect($request->data()['include'])->toBe(['reasoning.encrypted_content'])
+                ->and($request->data()['store'])->toBeFalse();
+
+            return Http::response([
+                'id' => 'resp_approval_request',
+                'status' => 'completed',
+                'model' => 'gpt-5.6-luna',
+                'output' => [
+                    [
+                        'id' => 'reasoning_1',
+                        'type' => 'reasoning',
+                        'encrypted_content' => 'encrypted-reasoning-state',
+                        'summary' => [],
+                    ],
+                    [
+                        'id' => 'mcpr_1',
+                        'type' => 'mcp_approval_request',
+                        'server_label' => 'crm',
+                        'name' => 'update_contact',
+                        'arguments' => '{"contact_id":"123"}',
+                    ],
+                ],
+                'usage' => [],
+            ]);
+        },
+    ]);
+    [$service, $delivery] = responsesServiceForTest(mockApiKey(), [[
+        'type' => 'mcp',
+        'server_label' => 'crm',
+        'server_url' => 'https://crm.example.com/mcp',
+        'allowed_tools' => ['update_contact'],
+        'require_approval' => 'always',
+    ]]);
+
+    $result = $service->analyze($delivery);
+
+    expect($result['output'][0]['encrypted_content'])->toBe('encrypted-reasoning-state')
+        ->and($result['output'][1]['id'])->toBe('mcpr_1')
+        ->and($result['approval_context']['request_input'])->toBeArray()
+        ->and($result['approval_context']['request_tools'][0]['server_label'])->toBe('crm');
 });
 
 it('sanitizes Responses API errors without retaining provider messages', function () {

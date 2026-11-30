@@ -53,4 +53,14 @@ class MeetingCaptureSession extends Model
     {
         return $this->hasMany(MeetingAnalysisDelivery::class);
     }
+
+    public function mcpEvents(): HasMany
+    {
+        return $this->hasMany(McpEvent::class);
+    }
+
+    public function mcpApprovals(): HasMany
+    {
+        return $this->hasMany(McpToolApproval::class);
+    }
 }

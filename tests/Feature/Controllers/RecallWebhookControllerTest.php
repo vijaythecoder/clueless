@@ -102,7 +102,8 @@ it('persists valid events and returns 204', function () {
 
     expect(ProviderEvent::count())->toBe(1)
         ->and(ConversationTranscript::count())->toBe(1)
-        ->and(MeetingAnalysisDelivery::count())->toBe(1);
+        ->and(ConversationTranscript::query()->sole()->analysis_state)->toBe('pending')
+        ->and(MeetingAnalysisDelivery::count())->toBe(0);
 });
 
 it('accepts legacy Svix signature headers', function () {
@@ -126,7 +127,8 @@ it('deduplicates webhook ids and semantic final retries', function () {
 
     expect(ProviderEvent::count())->toBe(2)
         ->and(ConversationTranscript::count())->toBe(1)
-        ->and(MeetingAnalysisDelivery::count())->toBe(1);
+        ->and(ConversationTranscript::query()->sole()->analysis_state)->toBe('pending')
+        ->and(MeetingAnalysisDelivery::count())->toBe(0);
 });
 
 it('uses the unique webhook winner and returns before applying a colliding payload', function () {
@@ -220,11 +222,13 @@ it('ignores empty finals with 204', function () {
         ->and(MeetingAnalysisDelivery::count())->toBe(0);
 });
 
-it('creates one analysis delivery per final', function () {
+it('leaves final transcript rows pending for coherent turn planning', function () {
     postRecallWebhook($this, 'transcript-final', 'wh_final_1')->assertNoContent();
     postRecallWebhook($this, 'transcript-final', 'wh_final_2')->assertNoContent();
 
-    expect(MeetingAnalysisDelivery::count())->toBe(1);
+    expect(ConversationTranscript::count())->toBe(1)
+        ->and(ConversationTranscript::query()->sole()->analysis_state)->toBe('pending')
+        ->and(MeetingAnalysisDelivery::count())->toBe(0);
 });
 
 it('maps lifecycle states', function () {

@@ -63,6 +63,12 @@ contextBridge.exposeInMainWorld('systemAudio', {
     },
 });
 
+contextBridge.exposeInMainWorld('localTranscriptJournal', {
+    append: (sessionId, transcript) => ipcRenderer.invoke('nativephp:local-transcript:append', sessionId, transcript),
+    list: () => ipcRenderer.invoke('nativephp:local-transcript:list'),
+    acknowledge: (ids) => ipcRenderer.invoke('nativephp:local-transcript:acknowledge', ids),
+});
+
 let activeLifecycleGeneration = null;
 let pendingLifecycleCloseRequest = null;
 

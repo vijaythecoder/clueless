@@ -27,6 +27,9 @@ class ConversationTranscript extends Model
         'provider_item_id',
         'started_offset_ms',
         'ended_offset_ms',
+        'analysis_state',
+        'analysis_group_id',
+        'analysis_skip_reason',
     ];
 
     protected $casts = [

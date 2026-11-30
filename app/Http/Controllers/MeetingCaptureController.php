@@ -85,7 +85,10 @@ final class MeetingCaptureController extends Controller
                 'stop' => route('meeting-captures.stop', $capture, false),
                 'claim_analysis' => route('meeting-captures.analysis.claim', $capture, false),
                 ...(config('openai.recall_analysis.driver') === 'responses'
-                    ? ['insights' => route('meeting-captures.insights', $capture, false)]
+                    ? [
+                        'insights' => route('meeting-captures.insights', $capture, false),
+                        'mcp_events' => route('meeting-captures.mcp-events', $capture, false),
+                    ]
                     : []),
             ],
         ];

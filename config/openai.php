@@ -98,5 +98,31 @@ return [
         'retry_delay_ms' => (int) env('OPENAI_RECALL_ANALYSIS_RETRY_DELAY_MS', 200),
         'max_output_tokens' => (int) env('OPENAI_RECALL_ANALYSIS_MAX_OUTPUT_TOKENS', 1024),
         'prompt_cache_key' => env('OPENAI_RECALL_ANALYSIS_PROMPT_CACHE_KEY', 'clueless-recall-copilot-v1'),
+        'debounce_seconds' => (int) env('OPENAI_RECALL_ANALYSIS_DEBOUNCE_SECONDS', 8),
+        'merge_gap_ms' => (int) env('OPENAI_RECALL_ANALYSIS_MERGE_GAP_MS', 1800),
+        'max_group_characters' => (int) env('OPENAI_RECALL_ANALYSIS_MAX_GROUP_CHARACTERS', 700),
+        'minimum_characters' => (int) env('OPENAI_RECALL_ANALYSIS_MINIMUM_CHARACTERS', 12),
+        'minimum_words' => (int) env('OPENAI_RECALL_ANALYSIS_MINIMUM_WORDS', 3),
+        'context_turns' => (int) env('OPENAI_RECALL_ANALYSIS_CONTEXT_TURNS', 8),
+        'canonical_insight_limit' => (int) env('OPENAI_RECALL_ANALYSIS_CANONICAL_INSIGHT_LIMIT', 12),
+        'semantic_similarity_threshold' => (float) env(
+            'OPENAI_RECALL_ANALYSIS_SEMANTIC_SIMILARITY_THRESHOLD',
+            0.58,
+        ),
+    ],
+
+    'mcp' => [
+        'discovery_model' => env(
+            'OPENAI_MCP_DISCOVERY_MODEL',
+            env('OPENAI_RECALL_ANALYSIS_MODEL', 'gpt-5.6-luna'),
+        ),
+        'discovery_timeout' => (int) env('OPENAI_MCP_DISCOVERY_TIMEOUT', 20),
+        'discovery_connect_timeout' => (int) env('OPENAI_MCP_DISCOVERY_CONNECT_TIMEOUT', 5),
+        'discovery_retries' => (int) env('OPENAI_MCP_DISCOVERY_RETRIES', 1),
+        'discovery_retry_delay_ms' => (int) env('OPENAI_MCP_DISCOVERY_RETRY_DELAY_MS', 200),
+        'approval_processing_lease_seconds' => (int) env(
+            'OPENAI_MCP_APPROVAL_PROCESSING_LEASE_SECONDS',
+            60,
+        ),
     ],
 ];

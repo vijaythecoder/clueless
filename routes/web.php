@@ -3,6 +3,7 @@
 use App\Http\Controllers\MeetingAnalysisController;
 use App\Http\Controllers\MeetingCaptureController;
 use App\Http\Controllers\MeetingEventController;
+use App\Http\Controllers\MeetingMcpController;
 use App\Http\Controllers\MeetingParticipantController;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
@@ -50,6 +51,12 @@ Route::get('/meeting-captures/{capture}/events', MeetingEventController::class)
     ->name('meeting-captures.events');
 Route::get('/meeting-captures/{capture}/insights', \App\Http\Controllers\MeetingInsightController::class)
     ->name('meeting-captures.insights');
+Route::get('/meeting-captures/{capture}/mcp-events', [MeetingMcpController::class, 'events'])
+    ->name('meeting-captures.mcp-events');
+Route::post(
+    '/meeting-captures/{capture}/mcp-approvals/{approval}/decision',
+    [MeetingMcpController::class, 'decide'],
+)->name('meeting-captures.mcp-approvals.decision');
 Route::patch(
     '/meeting-captures/{capture}/participants/{participant}',
     [MeetingParticipantController::class, 'update'],

@@ -19,12 +19,16 @@ import type {
     MeetingEvent,
     MeetingEventPageResponse,
     MeetingInsightPageResponse,
+    MeetingMcpApprovalDecisionResponse,
+    MeetingMcpEventPageResponse,
+    MeetingMcpEventResponse,
     MeetingParticipant,
     ParticipantAssignmentResponse,
     RecallAnalysisDriver,
     RecallTranscriptTurn,
     ServerCopilotUiTool,
 } from '@/types/meetingCapture';
+import type { McpLifecycleEvent, McpLifecycleEventType, McpLifecycleStatus, McpProvenance } from '@/types/realtimeAgent';
 import axios from 'axios';
 import { computed, ref } from 'vue';
 
@@ -42,6 +46,8 @@ interface RecallMeetingSessionOptions {
     onStatus: (status: MeetingCaptureStatus, failure?: CaptureFailure) => void;
     onAnalysisDelivery: (delivery: AnalysisDelivery) => Promise<void>;
     onUiTool: (tool: ServerCopilotUiTool) => Promise<void>;
+    onMcpEvent?: (event: McpLifecycleEvent) => void;
+    onMcpReset?: () => void;
     onError: (message: string) => void;
 }
 
@@ -53,6 +59,7 @@ interface PersistedMeetingSession {
     recovery: boolean;
     analysisDriver: RecallAnalysisDriver;
     insightCursor: number;
+    mcpCursor: number;
 }
 
 interface StopDrainState {
@@ -188,6 +195,8 @@ function readPersistedSession(): PersistedMeetingSession | null {
                 events: storedLinks.events,
                 stop: storedLinks.stop,
                 claim_analysis: storedLinks.claim_analysis,
+                ...(typeof storedLinks.insights === 'string' ? { insights: storedLinks.insights } : {}),
+                ...(typeof storedLinks.mcp_events === 'string' ? { mcp_events: storedLinks.mcp_events } : {}),
             },
             cursor: value.cursor,
             participants: restoredParticipants,
@@ -197,6 +206,7 @@ function readPersistedSession(): PersistedMeetingSession | null {
                 typeof value.insightCursor === 'number' && Number.isInteger(value.insightCursor) && value.insightCursor >= 0
                     ? value.insightCursor
                     : 0,
+            mcpCursor: typeof value.mcpCursor === 'number' && Number.isInteger(value.mcpCursor) && value.mcpCursor >= 0 ? value.mcpCursor : 0,
         };
     } catch {
         return null;
@@ -270,6 +280,7 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
     const isAnalysisDelayed = ref(false);
     const analysisDriver = ref<RecallAnalysisDriver>('realtime');
     const insightCursor = ref(0);
+    const mcpCursor = ref(0);
     const appliedServerToolCallIds = new Set<string>();
 
     let links: MeetingCaptureLinksResponse | null = null;
@@ -282,6 +293,7 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
     let retryIndex = 0;
     let networkWarningActive = false;
     let analysisWarningActive = false;
+    let mcpWarningActive = false;
     let analysisDrainedThroughCursor = -1;
     let analysisWorkerGeneration = 0;
     let delayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -313,6 +325,7 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
             recovery,
             analysisDriver: analysisDriver.value,
             insightCursor: insightCursor.value,
+            mcpCursor: mcpCursor.value,
         };
         localStorage.setItem(storageKey, JSON.stringify(state));
     }
@@ -628,7 +641,7 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
             if (!callId || appliedServerToolCallIds.has(callId)) {
                 continue;
             }
-            await options.onUiTool(tool);
+            await options.onUiTool(normalizeServerUiTool(tool));
             appliedServerToolCallIds.add(callId);
         }
         while (appliedServerToolCallIds.size > 2_000) {
@@ -646,6 +659,58 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
         return response.data.has_more;
     }
 
+    async function applyMcpEventPage(token: number): Promise<boolean> {
+        if (analysisDriver.value !== 'responses' || links?.mcp_events === undefined || !isCurrent(token)) {
+            return false;
+        }
+
+        try {
+            const response = await axios.get<MeetingMcpEventPageResponse>(links.mcp_events, {
+                params: { after: mcpCursor.value, limit: 100 },
+                signal: abortController?.signal,
+            });
+            if (!isCurrent(token)) {
+                return false;
+            }
+
+            for (const rawEvent of response.data.events) {
+                const event = normalizeMeetingMcpEvent(rawEvent);
+                if (event !== null) options.onMcpEvent?.(event);
+            }
+            if (Number.isInteger(response.data.next_cursor) && response.data.next_cursor >= mcpCursor.value) {
+                mcpCursor.value = response.data.next_cursor;
+            }
+            mcpWarningActive = false;
+            persist();
+
+            return response.data.has_more;
+        } catch {
+            if (isCurrent(token) && !mcpWarningActive) {
+                mcpWarningActive = true;
+                options.onError('Remote tool activity is temporarily unavailable; transcript updates will continue.');
+            }
+            return false;
+        }
+    }
+
+    async function decideMcpApproval(actionUrl: string, approve: boolean): Promise<void> {
+        if (analysisDriver.value !== 'responses' || capture.value === null || !actionUrl.trim()) {
+            throw new Error('The Recall MCP approval is no longer available.');
+        }
+
+        const response = await axios.post<MeetingMcpApprovalDecisionResponse>(actionUrl, { approve }, { signal: abortController?.signal });
+        for (const rawEvent of response.data.events) {
+            const event = normalizeMeetingMcpEvent(rawEvent);
+            if (event !== null) options.onMcpEvent?.(event);
+        }
+        for (const tool of response.data.ui_tools) {
+            await options.onUiTool(normalizeServerUiTool(tool));
+            const callId = typeof tool.call_id === 'string' ? tool.call_id.trim() : '';
+            if (callId) appliedServerToolCallIds.add(callId);
+        }
+        wakePolling();
+    }
+
     async function pollLoop(token: number): Promise<void> {
         while (isCurrent(token) && capture.value !== null && links !== null) {
             try {
@@ -659,7 +724,7 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
                 }
 
                 const appliedPage = await applyPage(response.data);
-                const hasMoreInsights = await applyInsightPage(token);
+                const [hasMoreInsights, hasMoreMcpEvents] = await Promise.all([applyInsightPage(token), applyMcpEventPage(token)]);
                 networkWarningActive = false;
                 retryIndex = 0;
                 const stableDelayedTerminal =
@@ -720,7 +785,7 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
                     }
                 }
 
-                if ((response.data.has_more || hasMoreInsights) && !appliedPage.hasGap) {
+                if ((response.data.has_more || hasMoreInsights || hasMoreMcpEvents) && !appliedPage.hasGap) {
                     continue;
                 }
                 await wait(pollIntervalMs, token);
@@ -780,16 +845,19 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
         participants.value = [];
         cursor.value = 0;
         insightCursor.value = 0;
+        mcpCursor.value = 0;
         links = null;
         isAnalysisDelayed.value = false;
         recoveryMode = false;
         retryIndex = 0;
         networkWarningActive = false;
         analysisWarningActive = false;
+        mcpWarningActive = false;
         analysisDrainedThroughCursor = -1;
         reportedContractGaps.clear();
         lastAnalysisCounts = { pending: 0, processing: 0, completed: 0, failed: 0 };
         appliedServerToolCallIds.clear();
+        options.onMcpReset?.();
 
         abortController = new AbortController();
         const response = await axios.post<MeetingCaptureStartResponse>('/meeting-captures', startPayload(request), {
@@ -903,7 +971,9 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
         capture.value = persisted.capture;
         links = persisted.links;
         cursor.value = persisted.cursor;
-        insightCursor.value = persisted.insightCursor;
+        // Rebuild durable cards, tool status, and pending approvals after renderer restart.
+        insightCursor.value = 0;
+        mcpCursor.value = 0;
         analysisDriver.value = persisted.analysisDriver;
         participants.value = persisted.participants;
         isAnalysisDelayed.value = false;
@@ -911,10 +981,12 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
         retryIndex = 0;
         networkWarningActive = false;
         analysisWarningActive = false;
+        mcpWarningActive = false;
         analysisDrainedThroughCursor = -1;
         reportedContractGaps.clear();
         lastAnalysisCounts = { pending: 0, processing: 0, completed: 0, failed: 0 };
         appliedServerToolCallIds.clear();
+        options.onMcpReset?.();
         abortController = new AbortController();
         options.onStatus(capture.value.status, capture.value.failure);
         if (participants.value.length > 0) {
@@ -940,6 +1012,7 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
     function disconnect(): void {
         const preserve = capture.value !== null && (!terminalStatuses.has(capture.value.status) || recoveryMode);
         haltPolling(preserve);
+        options.onMcpReset?.();
     }
 
     return {
@@ -947,6 +1020,7 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
         participants,
         cursor,
         insightCursor,
+        mcpCursor,
         isPolling,
         isAnalysisDelayed,
         analysisDriver,
@@ -956,7 +1030,139 @@ export function useRecallMeetingSession(options: RecallMeetingSessionOptions) {
         assignSalesperson,
         claimAnalysisDeliveries,
         acknowledgeAnalysisDelivery,
+        decideMcpApproval,
         resume,
         disconnect,
     };
+}
+
+function normalizeMeetingMcpEvent(value: MeetingMcpEventResponse): McpLifecycleEvent | null {
+    const eventType = normalizeMcpEventType(value.event_type);
+    if (eventType === null || !Number.isInteger(value.id)) return null;
+
+    const occurredAt = parseOccurredAt(value.occurred_at);
+    return {
+        id: `responses-${value.id}`,
+        eventType,
+        status: normalizeMcpStatus(value.status, eventType),
+        source: 'responses',
+        ...(value.server_label ? { serverLabel: value.server_label } : {}),
+        ...(value.tool_name ? { toolName: value.tool_name } : {}),
+        ...(value.call_id ? { callId: value.call_id, itemId: value.call_id } : {}),
+        ...(value.arguments ? { arguments: value.arguments } : {}),
+        ...(value.output === null || value.output === undefined ? {} : { output: parsePossibleJson(value.output) }),
+        ...(normalizeMcpError(value.error) ? { error: normalizeMcpError(value.error) } : {}),
+        ...(value.provenance ? { provenance: normalizeMcpProvenance(value.provenance) } : {}),
+        ...(value.approval
+            ? {
+                  approval: {
+                      id: value.approval.id,
+                      status: value.approval.status,
+                      actionUrl: value.approval.action_url,
+                  },
+              }
+            : {}),
+        occurredAt,
+        ...([
+            'mcp.tools.ready',
+            'mcp.call.completed',
+            'mcp.call.failed',
+            'mcp.approval.resolved',
+            'mcp.approval.failed',
+            'mcp.approval.outcome_unknown',
+        ].includes(eventType)
+            ? { completedAt: occurredAt }
+            : {}),
+    };
+}
+
+function normalizeMcpEventType(value: string): McpLifecycleEventType | null {
+    if (
+        value === 'mcp.tools.loading' ||
+        value === 'mcp.tools.ready' ||
+        value === 'mcp.tools.failed' ||
+        value === 'mcp.call.running' ||
+        value === 'mcp.call.completed' ||
+        value === 'mcp.call.failed' ||
+        value === 'mcp.approval.requested' ||
+        value === 'mcp.approval.resolved' ||
+        value === 'mcp.approval.failed' ||
+        value === 'mcp.approval.outcome_unknown'
+    ) {
+        return value;
+    }
+    if (value === 'mcp.tools_listed') return 'mcp.tools.ready';
+    return null;
+}
+
+function normalizeMcpStatus(value: string, eventType: McpLifecycleEventType): McpLifecycleStatus {
+    if (value === 'denied') return 'rejected';
+    if (
+        value === 'loading' ||
+        value === 'ready' ||
+        value === 'running' ||
+        value === 'completed' ||
+        value === 'failed' ||
+        value === 'pending' ||
+        value === 'approved' ||
+        value === 'rejected' ||
+        value === 'outcome_unknown'
+    ) {
+        return value;
+    }
+    if (eventType === 'mcp.approval.requested') return 'pending';
+    if (eventType === 'mcp.approval.outcome_unknown') return 'outcome_unknown';
+    if (eventType === 'mcp.call.failed' || eventType === 'mcp.tools.failed' || eventType === 'mcp.approval.failed') return 'failed';
+    if (eventType === 'mcp.tools.ready') return 'ready';
+    return 'completed';
+}
+
+function normalizeMcpProvenance(value: Record<string, unknown>): McpProvenance {
+    return {
+        ...(typeof value.source === 'string' ? { source: value.source } : {}),
+        ...(typeof value.server_label === 'string' ? { serverLabel: value.server_label } : {}),
+        ...(typeof value.tool_name === 'string' ? { toolName: value.tool_name } : {}),
+        ...(typeof value.call_id === 'string' ? { callId: value.call_id } : {}),
+        ...(typeof value.status === 'string' ? { status: value.status } : {}),
+        ...(typeof value.analysis_delivery_id === 'number' ? { analysisDeliveryId: value.analysis_delivery_id } : {}),
+        ...(typeof value.openai_response_id === 'string' ? { openaiResponseId: value.openai_response_id } : {}),
+        ...(typeof value.openai_item_id === 'string' ? { openaiItemId: value.openai_item_id } : {}),
+        ...(typeof value.openai_model === 'string' ? { openaiModel: value.openai_model } : {}),
+        ...(typeof value.mcp_tool_config_id === 'string' ? { mcpToolConfigId: value.mcp_tool_config_id } : {}),
+        ...(typeof value.conversation_session_id === 'number' ? { conversationSessionId: value.conversation_session_id } : {}),
+        evidenceItemIds: Array.isArray(value.evidence_item_ids)
+            ? value.evidence_item_ids.filter((item): item is string => typeof item === 'string')
+            : [],
+    };
+}
+
+function normalizeServerUiTool(tool: ServerCopilotUiTool): ServerCopilotUiTool {
+    const rawProvenance = Array.isArray(tool.context.mcpProvenance) ? tool.context.mcpProvenance : [];
+    return {
+        ...tool,
+        context: {
+            ...tool.context,
+            mcpProvenance: rawProvenance.map((item) => normalizeMcpProvenance(item as unknown as Record<string, unknown>)),
+        },
+    };
+}
+
+function normalizeMcpError(value: unknown): string | undefined {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (isRecord(value) && typeof value.message === 'string' && value.message.trim()) return value.message.trim();
+    return undefined;
+}
+
+function parsePossibleJson(value: unknown): unknown {
+    if (typeof value !== 'string') return value;
+    try {
+        return JSON.parse(value);
+    } catch {
+        return value;
+    }
+}
+
+function parseOccurredAt(value: string | null): number {
+    const parsed = value ? Date.parse(value) : Number.NaN;
+    return Number.isFinite(parsed) ? parsed : Date.now();
 }

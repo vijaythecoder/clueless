@@ -105,7 +105,7 @@ function createHarness(overrides: Partial<MeetingCaptureOrchestratorDependencies
 }
 
 describe('useMeetingCaptureOrchestrator', () => {
-    it('starts only the local audio and transcription dependencies in Local mode', async () => {
+    it('starts both Local audio streams before connecting the coach', async () => {
         const { calls, dependencies, orchestrator } = createHarness();
 
         expect(await orchestrator.startLocal()).toBe(true);
@@ -118,11 +118,11 @@ describe('useMeetingCaptureOrchestrator', () => {
             'set-session:11',
             'connect-salesperson',
             'connect-customer',
-            'connect-copilot',
             'start-microphone',
             'start-system-audio',
             'set-active:true',
             'status:connected',
+            'connect-copilot',
         ]);
         expect(dependencies.startRecallCapture).not.toHaveBeenCalled();
         expect(orchestrator.mode.value).toBe('local');
@@ -158,7 +158,7 @@ describe('useMeetingCaptureOrchestrator', () => {
 
     it('reports realtime setup failures without blaming audio permissions', async () => {
         const { orchestrator } = createHarness({
-            connectCopilot: vi.fn(async () => {
+            connectSalespersonTranscription: vi.fn(async () => {
                 throw new Error('Request failed with status code 500');
             }),
         });
@@ -166,6 +166,82 @@ describe('useMeetingCaptureOrchestrator', () => {
         expect(await orchestrator.startLocal()).toBe(false);
 
         expect(orchestrator.error.value).toBe('Unable to connect to OpenAI Realtime. Check the API key and realtime model settings.');
+    });
+
+    it('starts and keeps both Local audio streams running when the coach connection is pending and then fails', async () => {
+        let failCoach!: (error: Error) => void;
+        const pendingCoach = new Promise<void>((_resolve, reject) => {
+            failCoach = reject;
+        });
+        const { dependencies, orchestrator } = createHarness({ connectCopilot: vi.fn(() => pendingCoach) });
+        const started = vi.fn();
+        const start = orchestrator.startLocal().then(started);
+
+        try {
+            await vi.waitFor(() => expect(started).toHaveBeenCalledWith(true));
+        } finally {
+            failCoach(new Error('Coach connection failed'));
+            await start;
+        }
+
+        await vi.waitFor(() => expect(dependencies.onError).toHaveBeenCalledWith('Live coaching is unavailable. Transcription is still running.'));
+        expect(dependencies.startMicrophone).toHaveBeenCalledOnce();
+        expect(dependencies.startSystemAudio).toHaveBeenCalledOnce();
+        expect(dependencies.disconnectCopilot).toHaveBeenCalledOnce();
+        expect(dependencies.stopLocalAudio).not.toHaveBeenCalled();
+        expect(dependencies.disconnectSalespersonTranscription).not.toHaveBeenCalled();
+        expect(dependencies.disconnectCustomerTranscription).not.toHaveBeenCalled();
+        expect(dependencies.setActive).toHaveBeenLastCalledWith(true);
+        expect(orchestrator.currentSessionId.value).toBe(11);
+
+        expect(await orchestrator.stop()).toBe(true);
+        expect(dependencies.flushCopilot).not.toHaveBeenCalled();
+        expect(dependencies.flushPersistence).toHaveBeenCalledOnce();
+        expect(dependencies.endConversation).toHaveBeenCalledWith(11);
+    });
+
+    it('saves and ends a Local call when pending coaching cannot finish', async () => {
+        const { dependencies, calls, orchestrator } = createHarness({ flushCopilot: vi.fn(async () => false) });
+        expect(await orchestrator.startLocal()).toBe(true);
+        calls.length = 0;
+
+        expect(await orchestrator.stop()).toBe(true);
+
+        expect(dependencies.flushCopilot).toHaveBeenCalledOnce();
+        expect(calls).toEqual([
+            'stop-local-audio',
+            'drain-local-transcriptions',
+            'disconnect-copilot',
+            'flush-persistence',
+            'end-conversation:11',
+            'disconnect-salesperson',
+            'disconnect-customer',
+            'set-session:null',
+            'set-active:false',
+            'status:disconnected',
+        ]);
+        expect(orchestrator.recoveryRequired.value).toBe(false);
+        expect(dependencies.onError).toHaveBeenCalledWith('Some live coaching could not finish before the call ended.');
+    });
+
+    it('ignores a late coach connection failure after a new Local call starts', async () => {
+        let failCoach!: (error: Error) => void;
+        const pendingCoach = new Promise<void>((_resolve, reject) => {
+            failCoach = reject;
+        });
+        const { dependencies, orchestrator } = createHarness({
+            connectCopilot: vi.fn(async () => {}).mockReturnValueOnce(pendingCoach),
+        });
+
+        expect(await orchestrator.startLocal()).toBe(true);
+        expect(await orchestrator.stop()).toBe(true);
+        expect(await orchestrator.startLocal()).toBe(true);
+        failCoach(new Error('The previous coach connection failed'));
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+
+        expect(dependencies.disconnectCopilot).toHaveBeenCalledOnce();
+        expect(dependencies.onError).not.toHaveBeenCalled();
+        expect(dependencies.setActive).toHaveBeenLastCalledWith(true);
     });
 
     it('starts Recall polling without a Realtime copilot in Responses mode', async () => {
