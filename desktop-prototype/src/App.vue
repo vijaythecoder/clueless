@@ -6,6 +6,7 @@ import CoachPanel from './CoachPanel.vue';
 import HistoryDetails from './HistoryDetails.vue';
 import Participants from './Participants.vue';
 import Settings from './Settings.vue';
+import SalesTools from './SalesTools.vue';
 import TeamsPanel from './TeamsPanel.vue';
 import TemplatesPanel from './TemplatesPanel.vue';
 import VariablesPanel from './VariablesPanel.vue';
@@ -61,9 +62,10 @@ const captureStatus = ref<Record<Source, CaptureStatus>>({
     system: { state: 'idle' },
 });
 const transcript = ref<HTMLElement>();
-const appPage = ref<'calls' | 'settings' | 'templates' | 'variables' | 'teams'>('calls');
+const appPage = ref<'calls' | 'settings' | 'templates' | 'variables' | 'teams' | 'sales-tools'>('calls');
 const meetingView = ref<'transcript' | 'coach' | 'details'>('transcript');
 const liveTemplate = ref('');
+const salesToolsEnabled = ref(false);
 const activeTemplate = ref('');
 const coachStatus = ref('');
 const teamsStatus = ref<CaptureStatus>({ state: 'idle' });
@@ -180,7 +182,7 @@ async function startCall(): Promise<void> {
     resetCapture('starting');
     coachStatus.value = '';
     try {
-        const conversation = await invoke<Conversation>('start_call', { templateId: liveTemplate.value || null });
+        const conversation = await invoke<Conversation>('start_call', { templateId: liveTemplate.value || null, salesToolsEnabled: !!liveTemplate.value && salesToolsEnabled.value });
         activeTemplate.value = liveTemplate.value;
         conversations.value = [
             conversation,
@@ -204,7 +206,7 @@ async function activateTeams(command: 'start_teams_call' | 'resume_teams_call', 
     teamsStatus.value = { state: 'connecting' };
     resetCapture('idle');
     try {
-        const conversation = await invoke<Conversation>(command, { ...args, templateId: liveTemplate.value || null });
+        const conversation = await invoke<Conversation>(command, { ...args, templateId: liveTemplate.value || null, salesToolsEnabled: !!liveTemplate.value && salesToolsEnabled.value });
         activeTemplate.value = liveTemplate.value;
         conversations.value = [conversation, ...conversations.value.filter(current => current.id !== conversation.id)];
         selectedId.value = conversation.id;
@@ -324,6 +326,7 @@ onUnmounted(() => {
                     <button type="button" :aria-current="appPage === 'teams' ? 'page' : undefined" @click="appPage = 'teams'">Teams</button>
                     <button type="button" :aria-current="appPage === 'templates' ? 'page' : undefined" @click="appPage = 'templates'">Templates</button>
                     <button type="button" :aria-current="appPage === 'variables' ? 'page' : undefined" @click="appPage = 'variables'">Variables</button>
+                    <button type="button" :aria-current="appPage === 'sales-tools' ? 'page' : undefined" @click="appPage = 'sales-tools'">Sales Tools</button>
                     <button type="button" :aria-current="appPage === 'settings' ? 'page' : undefined" @click="appPage = 'settings'">Settings</button>
                 </nav>
             </div>
@@ -334,6 +337,9 @@ onUnmounted(() => {
                         <option value="">Off</option>
                         <option v-for="option in templateOptions" :key="option.id" :value="option.id">{{ option.name }}</option>
                     </select>
+                </label>
+                <label v-if="recordingId === null && liveTemplate" class="tool-toggle">
+                    <input v-model="salesToolsEnabled" :disabled="busy !== null" type="checkbox"> Sales Tools
                 </label>
                 <span class="call-status" :class="{ recording: recordingId !== null }" role="status">
                     <span class="status-dot" aria-hidden="true"></span>
@@ -358,6 +364,7 @@ onUnmounted(() => {
                 :resume-conversation-id="selected?.is_teams ? selected.id : null"
                 :status="teamsStatus" @start="startTeams" @resume="resumeTeams" />
         </div>
+        <div v-if="appPage === 'sales-tools'" class="management-page"><SalesTools :conversation-id="selectedId" /></div>
         <div v-if="appPage === 'settings'" class="management-page"><Settings /></div>
         <div v-if="appPage === 'templates'" class="management-page"><TemplatesPanel @changed="loadTemplates" /></div>
         <div v-if="appPage === 'variables'" class="management-page"><VariablesPanel /></div>

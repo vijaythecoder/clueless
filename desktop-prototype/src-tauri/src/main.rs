@@ -2,6 +2,7 @@ mod backend;
 mod coach;
 mod history;
 mod participants;
+mod sales_tools;
 mod settings;
 mod teams;
 mod templates;
@@ -106,6 +107,7 @@ async fn start_call(
     app: AppHandle,
     state: State<'_, Desktop>,
     template_id: Option<String>,
+    sales_tools_enabled: Option<bool>,
 ) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     if active.as_ref().is_some_and(|call| !call.task.is_finished()) {
@@ -120,7 +122,14 @@ async fn start_call(
     let (stop, stopped) = oneshot::channel();
     let api = state.backend.api.clone();
     let id = conversation.id;
-    let coach_updates = configured_coaching(&app, &api, id, template_id).await;
+    let coach_updates = configured_coaching(
+        &app,
+        &api,
+        id,
+        template_id,
+        sales_tools_enabled.unwrap_or(false),
+    )
+    .await;
     let task = tokio::spawn(async move {
         let config = Capture {
             app,
@@ -145,10 +154,11 @@ async fn configured_coaching(
     api: &Api,
     id: i64,
     template_id: Option<String>,
+    sales_tools_enabled: bool,
 ) -> Option<watch::Sender<()>> {
     let template_id = template_id?;
     let config = async {
-        let preset = coach::preset(api, &template_id).await?;
+        let preset = coach::preset(api, &template_id, sales_tools_enabled).await?;
         let key = openai_api_key().await?;
         Ok::<_, String>((preset, key))
     }
@@ -345,6 +355,7 @@ fn main() {
             history::import_legacy_history,
             participants::list_participants,
             participants::assign_salesperson,
+            sales_tools::sales_tools,
             templates::templates,
             variables::variables,
             settings::openai_key_status,

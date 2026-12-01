@@ -1,6 +1,7 @@
 mod coach;
 mod history;
 mod participants;
+mod sales_tools;
 mod store;
 mod teams;
 mod templates;
@@ -140,7 +141,9 @@ fn main() -> ExitCode {
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .booted(move |_| async move {
             if serving {
-                store::recover_interrupted_conversations(&store::connection()?).await?;
+                let db = store::connection()?;
+                store::recover_interrupted_conversations(&db).await?;
+                sales_tools::recover_interrupted(&db).await?;
             }
             if parent_pipe {
                 std::thread::Builder::new()
@@ -169,6 +172,10 @@ fn main() -> ExitCode {
                 history::routes(route, credentials.clone());
                 teams::routes(route, credentials.clone());
                 participants::routes(route, credentials.clone());
+                let sales_credentials = credentials.clone();
+                route.post("/sales-tools", move |request: Request| {
+                    sales_tools::handle(request, sales_credentials.clone())
+                });
                 let template_credentials = credentials.clone();
                 route.post("/templates", move |request: Request| {
                     templates::handle(request, template_credentials.clone())

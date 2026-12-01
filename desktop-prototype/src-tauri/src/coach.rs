@@ -12,6 +12,7 @@ use crate::{Desktop, backend::Api, show_status};
 pub struct Preset {
     pub id: String,
     pub prompt: String,
+    pub sales_tools_enabled: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,17 +51,19 @@ pub async fn list_coach_runs(
 
 #[tauri::command]
 pub async fn analyze_conversation(
+    app: AppHandle,
     conversation_id: i64,
     template_id: String,
+    sales_tools_enabled: Option<bool>,
     state: State<'_, Desktop>,
-) -> Result<Value, String> {
+) -> Result<Option<Value>, String> {
     let api = &state.backend.api;
-    let preset = preset(api, &template_id).await?;
+    let preset = preset(api, &template_id, sales_tools_enabled.unwrap_or(false)).await?;
     let key = crate::openai_api_key().await?;
-    generate(api, conversation_id, &preset, &key).await
+    generate(&app, api, conversation_id, &preset, &key).await
 }
 
-pub async fn preset(api: &Api, id: &str) -> Result<Preset, String> {
+pub async fn preset(api: &Api, id: &str, sales_tools_enabled: bool) -> Result<Preset, String> {
     #[derive(Deserialize)]
     struct Resolved {
         prompt: String,
@@ -94,6 +97,7 @@ Talking points:
     Ok(Preset {
         id: id.into(),
         prompt,
+        sales_tools_enabled,
     })
 }
 
@@ -108,20 +112,32 @@ pub async fn run(
     while updates.changed().await.is_ok() {
         tokio::time::sleep(Duration::from_secs(5)).await;
         updates.borrow_and_update();
-        match generate(&api, conversation_id, &preset, &key).await {
-            Ok(run) => {
+        match generate(&app, &api, conversation_id, &preset, &key).await {
+            Ok(Some(run)) => {
                 let _ = app.emit(
                     "desktop-coach",
                     json!({"conversation_id": conversation_id, "run":run}),
                 );
                 show_status(&app, "coach", "ready", None);
             }
+            Ok(None) => show_status(
+                &app,
+                "coach",
+                "warning",
+                Some("Review the pending approval in Sales Tools.".into()),
+            ),
             Err(err) => show_status(&app, "coach", "warning", Some(err)),
         }
     }
 }
 
-async fn generate(api: &Api, id: i64, preset: &Preset, key: &str) -> Result<Value, String> {
+async fn generate(
+    app: &AppHandle,
+    api: &Api,
+    id: i64,
+    preset: &Preset,
+    key: &str,
+) -> Result<Option<Value>, String> {
     let path = format!("conversations/{id}/coach");
     let turns: Vec<CoachTurn> = api.local_get(&format!("{path}/input")).await?;
     let through = turns
@@ -131,6 +147,7 @@ async fn generate(api: &Api, id: i64, preset: &Preset, key: &str) -> Result<Valu
     let input = serde_json::to_string(&turns).map_err(|_| "Could not prepare coaching input")?;
     let mut hash = Sha256::new();
     hash.update(preset.prompt.as_bytes());
+    hash.update([u8::from(preset.sales_tools_enabled)]);
     hash.update(b"\0");
     hash.update(input.as_bytes());
     let revision = format!("{:x}", hash.finalize());
@@ -140,7 +157,7 @@ async fn generate(api: &Api, id: i64, preset: &Preset, key: &str) -> Result<Valu
             && run["template_id"].as_str() == Some(preset.id.as_str())
             && run["revision"].as_str() == Some(revision.as_str())
     }) {
-        return Ok(saved);
+        return Ok(Some(saved));
     }
 
     let client = reqwest::Client::builder()
@@ -151,7 +168,7 @@ async fn generate(api: &Api, id: i64, preset: &Preset, key: &str) -> Result<Valu
         .map_err(|_| "Could not initialize coaching")?;
     let model =
         std::env::var("OPENAI_RECALL_ANALYSIS_MODEL").unwrap_or_else(|_| "gpt-5.6-luna".into());
-    let body = json!({
+    let mut body = json!({
         "model": model,
         "store": false,
         "max_output_tokens": 1024,
@@ -169,6 +186,14 @@ async fn generate(api: &Api, id: i64, preset: &Preset, key: &str) -> Result<Valu
             }}
         }}
     });
+    if preset.sales_tools_enabled {
+        let tools = crate::sales_tools::provider_tools(api).await?;
+        if !tools.is_empty() {
+            body["tools"] = json!(tools);
+            body["parallel_tool_calls"] = json!(false);
+            body["include"] = json!(["reasoning.encrypted_content"]);
+        }
+    }
     let response = client
         .post("https://api.openai.com/v1/responses")
         .bearer_auth(key)
@@ -186,6 +211,11 @@ async fn generate(api: &Api, id: i64, preset: &Preset, key: &str) -> Result<Valu
         .json()
         .await
         .map_err(|_| "OpenAI returned invalid coaching data")?;
+    if preset.sales_tools_enabled
+        && crate::sales_tools::observe_response(app, api, id, &body, &output).await?
+    {
+        return Ok(None);
+    }
     let message = output["output"]
         .as_array()
         .into_iter()
@@ -212,5 +242,5 @@ async fn generate(api: &Api, id: i64, preset: &Preset, key: &str) -> Result<Valu
         &path,
         &json!({"through_turn_id":through,"template_id":preset.id,"revision":revision,"body":result}),
     )
-    .await
+    .await.map(Some)
 }

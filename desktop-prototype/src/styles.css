@@ -148,3 +148,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .management-page { grid-row: 3; overflow: auto; padding: 24px; }
 
 .conversation-details { flex: 1; min-height: 0; overflow: auto; }
+
+.topbar { flex-wrap: wrap; }
+.app-nav nav { flex-wrap: wrap; }
+.tool-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }

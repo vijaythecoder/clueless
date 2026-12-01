@@ -192,6 +192,7 @@ pub async fn start_teams_call(
     state: State<'_, Desktop>,
     meeting_url: String,
     template_id: Option<String>,
+    sales_tools_enabled: Option<bool>,
 ) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     ensure_idle(active.as_ref())?;
@@ -220,7 +221,7 @@ pub async fn start_teams_call(
     }
     let api = &state.backend.api;
     let linked = attach(api, &hosted, &remote.id).await?;
-    *active = Some(spawn(app, api.clone(), hosted, linked.id, remote.id, template_id).await);
+    *active = Some(spawn(app, api.clone(), hosted, linked.id, remote.id, template_id, sales_tools_enabled.unwrap_or(false)).await);
     Ok(linked)
 }
 
@@ -230,6 +231,7 @@ pub async fn resume_teams_call(
     state: State<'_, Desktop>,
     conversation_id: i64,
     template_id: Option<String>,
+    sales_tools_enabled: Option<bool>,
 ) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     ensure_idle(active.as_ref())?;
@@ -250,6 +252,7 @@ pub async fn resume_teams_call(
             linked.id,
             link.remote_id,
             template_id,
+            sales_tools_enabled.unwrap_or(false),
         )
         .await,
     );
@@ -281,9 +284,11 @@ async fn spawn(
     id: i64,
     remote_id: String,
     template_id: Option<String>,
+    sales_tools_enabled: bool,
 ) -> Call {
     let (stop, stopped) = oneshot::channel();
-    let updates = crate::configured_coaching(&app, &api, id, template_id).await;
+    let updates =
+        crate::configured_coaching(&app, &api, id, template_id, sales_tools_enabled).await;
     let task = tokio::spawn(async move {
         let result = stream(&app, &api, &hosted, id, &remote_id, stopped, updates).await;
         if let Err(err) = &result {

@@ -23,6 +23,7 @@ const props = defineProps<{
 const emit = defineEmits<{ evidence: [id: number] }>();
 const runs = ref<CoachRun[]>([]);
 const template = ref('standup');
+const salesToolsEnabled = ref(false);
 const selectedRunId = ref<number | null>(null);
 const loading = ref(false);
 const error = ref('');
@@ -40,6 +41,7 @@ watch(() => props.conversationId, async id => {
     runs.value = [];
     selectedRunId.value = null;
     error.value = '';
+    salesToolsEnabled.value = false;
     template.value = props.templateId || 'standup';
     if (id === null) return;
     try {
@@ -66,8 +68,12 @@ async function analyze() {
     loading.value = true;
     error.value = '';
     try {
-        const run = await invoke<CoachRun>('analyze_conversation', { conversationId: id, templateId: template.value });
+        const run = await invoke<CoachRun | null>('analyze_conversation', { conversationId: id, templateId: template.value, salesToolsEnabled: salesToolsEnabled.value });
         if (id !== props.conversationId) return;
+        if (run === null) {
+            error.value = 'Review the pending approval in Sales Tools.';
+            return;
+        }
         merge([run]);
         selectedRunId.value = run.id;
     } catch (cause) {
@@ -91,6 +97,7 @@ function templateName(id: string) {
                         <option v-for="option in templateOptions" :key="option.id" :value="option.id">{{ option.name }}</option>
                     </select>
                 </label>
+                <label class="tool-choice"><input v-model="salesToolsEnabled" type="checkbox"> Include Sales Tools</label>
                 <button class="action secondary" :disabled="!hasTurns || loading">
                     {{ loading ? 'Analyzing…' : 'Analyze recent turns' }}
                 </button>
@@ -126,6 +133,7 @@ function templateName(id: string) {
 .coach-panel { flex: 1; min-height: 0; overflow: auto; padding: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; }
 .coach-toolbar, form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; }
+.tool-choice { display: flex; align-items: center; min-height: 36px; }
 select { min-height: 36px; background: var(--sidebar); color: inherit; border: 1px solid var(--border); border-radius: 6px; padding-inline: 8px; font: inherit; }
 .coach-cards { list-style: none; padding: 0; display: grid; gap: 8px; }
 .coach-cards li { border: 1px solid var(--border); border-radius: 7px; padding: 12px; }
