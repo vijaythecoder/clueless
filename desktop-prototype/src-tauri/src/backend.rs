@@ -15,6 +15,7 @@ use uuid::Uuid;
 pub struct Conversation {
     pub id: i64,
     pub created_at: String,
+    pub status: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -146,6 +147,22 @@ impl Api {
             self.http
                 .post(format!("{}/conversations", self.base))
                 .json(&serde_json::json!({})),
+        )
+        .await
+    }
+
+    pub async fn finish_conversation(
+        &self,
+        conversation_id: i64,
+        interrupted: bool,
+    ) -> Result<(), String> {
+        self.request(
+            self.http
+                .post(format!(
+                    "{}/conversations/{conversation_id}/finish",
+                    self.base
+                ))
+                .json(&serde_json::json!({"interrupted": interrupted})),
         )
         .await
     }

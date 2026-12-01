@@ -1,6 +1,6 @@
 mod store;
 
-use std::{env, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use std::{env, fs::OpenOptions, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 use laravel::axum::http::{HeaderName, header::CACHE_CONTROL};
 use laravel::config::{Env, database::ConnectionConfig};
@@ -44,6 +44,12 @@ struct TurnInput {
     text: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishInput {
+    interrupted: bool,
+}
+
 type ApiResult<T> = Result<(StatusCode, [(HeaderName, &'static str); 1], Json<T>), StatusCode>;
 
 fn main() -> ExitCode {
@@ -75,6 +81,28 @@ fn main() -> ExitCode {
         eprintln!("Could not prepare the desktop data directory");
         return ExitCode::FAILURE;
     }
+    // Keep one service responsible for the database. Only its next launch may
+    // mark calls left recording by the previous process as interrupted.
+    let _database_owner = if serving {
+        let mut lock_path = database_path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let Ok(file) = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+        else {
+            eprintln!("Could not open the transcript database lock");
+            return ExitCode::FAILURE;
+        };
+        if file.try_lock().is_err() {
+            eprintln!("The transcript database is already open or could not be locked");
+            return ExitCode::FAILURE;
+        }
+        Some(file)
+    } else {
+        None
+    };
     let data_path = data_path.to_owned();
     let database = SqliteConnectOptions::new()
         .filename(database_path)
@@ -103,6 +131,9 @@ fn main() -> ExitCode {
         })
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .booted(move |_| async move {
+            if serving {
+                store::recover_interrupted_conversations(&store::connection()?).await?;
+            }
             if parent_pipe {
                 std::thread::Builder::new()
                     .name("desktop-parent-pipe".into())
@@ -127,6 +158,13 @@ fn main() -> ExitCode {
                 route.post("/conversations", move |request: Request| {
                     create_conversation(request, new_credentials.clone())
                 });
+                let finish_credentials = credentials.clone();
+                route.post(
+                    "/conversations/{id}/finish",
+                    move |Params(id): Params<i64>, request: Request| {
+                        finish_conversation(id, request, finish_credentials.clone())
+                    },
+                );
                 let turn_credentials = credentials.clone();
                 route.get(
                     "/conversations/{id}/turns",
@@ -155,10 +193,10 @@ fn serve_binding() -> (bool, bool) {
         if argument == "--host" && args.next().as_deref() != Some(LOOPBACK) {
             return (true, false);
         }
-        if let Some(address) = argument.strip_prefix("--host=") {
-            if address != LOOPBACK {
-                return (true, false);
-            }
+        if let Some(address) = argument.strip_prefix("--host=")
+            && address != LOOPBACK
+        {
+            return (true, false);
         }
     }
     (true, true)
@@ -245,6 +283,19 @@ async fn conversations(
     let store = store::connection().map_err(database_error)?;
     let conversations = store::conversations(&store).await.map_err(database_error)?;
     reply(StatusCode::OK, conversations)
+}
+
+async fn finish_conversation(id: i64, request: Request, token: Arc<[u8; 32]>) -> ApiResult<()> {
+    authorize(&request, &token)?;
+    let body: FinishInput = request_json(&request)?;
+    let store = store::connection().map_err(database_error)?;
+    if !store::finish_conversation(&store, id, body.interrupted)
+        .await
+        .map_err(database_error)?
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    reply(StatusCode::OK, ())
 }
 
 async fn turns(id: i64, request: Request, token: Arc<[u8; 32]>) -> ApiResult<Vec<store::Turn>> {

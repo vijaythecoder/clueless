@@ -26,7 +26,7 @@ struct Desktop {
 
 struct Call {
     stop: oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<Result<(), String>>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -101,7 +101,7 @@ async fn start_call(app: AppHandle, state: State<'_, Desktop>) -> Result<Convers
     let key = std::env::var("OPENAI_API_KEY")
         .ok()
         .filter(|key| !key.trim().is_empty())
-        .ok_or_else(|| "Launch this prototype with OPENAI_API_KEY to start a call".to_owned())?;
+        .ok_or_else(|| "Launch Clueless with OPENAI_API_KEY to start a call".to_owned())?;
     let helper = sibling("clueless-audio").map_err(|_| "Couldn't locate the audio helper")?;
     if !helper.is_file() {
         return Err("The macOS audio helper is missing from this build".into());
@@ -117,9 +117,12 @@ async fn start_call(app: AppHandle, state: State<'_, Desktop>) -> Result<Convers
             conversation_id: id,
             key,
         };
-        if let Err(error) = config.record(helper, stopped).await {
+        let recording = config.record(helper, stopped).await;
+        let finish = config.api.finish_conversation(id, recording.is_err()).await;
+        if let Err(error) = recording {
             show_status(&config.app, "call", "error", Some(error));
         }
+        finish
     });
     *active = Some(Call { stop, task });
     Ok(conversation)
@@ -131,7 +134,7 @@ async fn stop_call(state: State<'_, Desktop>) -> Result<(), String> {
     let mut active = state.call.lock().await;
     if let Some(call) = active.take() {
         let _ = call.stop.send(());
-        call.task.await.map_err(|_| "Couldn't stop the call")?;
+        call.task.await.map_err(|_| "Couldn't stop the call")??;
     }
     Ok(())
 }
@@ -163,7 +166,7 @@ impl Capture {
             show_status(
                 &self.app,
                 "system",
-                "idle",
+                "disabled",
                 Some("System audio is disabled for this microphone test.".into()),
             );
         } else {
@@ -284,5 +287,5 @@ fn main() {
             stop_call
         ])
         .run(tauri::generate_context!())
-        .expect("Couldn't start Clueless Rust Prototype");
+        .expect("Couldn't start Clueless v2");
 }

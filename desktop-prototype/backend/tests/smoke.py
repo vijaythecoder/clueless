@@ -95,6 +95,7 @@ def main():
 
             created, conversation = request(port, 'conversations', token, data={})
             assert created == 201 and conversation['created_at'].endswith('Z')
+            assert conversation['status'] == 'recording'
             path = f'conversations/{conversation["id"]}/turns'
             assert request(port, path)[0] == 401
             assert request(port, path, data={})[0] == 401
@@ -113,20 +114,41 @@ def main():
             assert code == 201 and system['id'] != turn['id']
             assert request(port, path, token) == (200, [turn, system])
 
-            process.stdin.close()
-            assert process.wait(timeout=4) == 0, 'Parent pipe EOF did not stop the sidecar'
+            created, finished = request(port, 'conversations', token, data={})
+            assert created == 201 and finished['status'] == 'recording'
+            finish_path = f'conversations/{finished["id"]}/finish'
+            assert request(port, finish_path, data={'interrupted': False})[0] == 401
+            assert request(port, finish_path, token, data={})[0] == 400
+            assert request(port, finish_path, token, data={'interrupted': False}) == (200, None)
+            assert request(port, finish_path, token, data={'interrupted': False}) == (200, None)
+            finished['status'] = 'completed'
+            assert request(port, 'conversations', token) == (200, [finished, conversation])
+
+            competing = subprocess.run(
+                [*serve[:-1], '0'], env=env, cwd=scratch, stdin=subprocess.DEVNULL,
+                capture_output=True, timeout=4,
+            )
+            assert competing.returncode != 0 and b'already open' in competing.stderr
+            assert request(port, 'conversations', token) == (200, [finished, conversation])
+
+            process.kill()
+            assert process.wait(timeout=4) < 0, 'The original sidecar must be force-killed'
         finally:
             stop(process)
 
         process = subprocess.Popen(serve, env=env, cwd=scratch, stdin=subprocess.PIPE)
         try:
             await_ready(process, port, token)
-            assert request(port, 'conversations', token) == (200, [conversation])
+            conversation['status'] = 'interrupted'
+            assert request(port, 'conversations', token) == (200, [finished, conversation])
             assert request(port, path, token) == (200, [turn, system])
             assert request(port, path, token, data=mic) == (200, turn)
+            assert request(port, path, token, data={**mic, 'source': 'system'}) == (200, system)
+            process.stdin.close()
+            assert process.wait(timeout=4) == 0, 'Parent pipe EOF did not stop the sidecar'
         finally:
             stop(process)
-    print('PASS: auth, validation, concurrent transcript idempotency, parent EOF, and SQLite restart')
+    print('PASS: concurrent deduplication, clean call finish, exclusive ownership, and crash recovery for both sources')
 
 
 if __name__ == '__main__':

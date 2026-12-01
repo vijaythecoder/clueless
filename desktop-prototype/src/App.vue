@@ -8,6 +8,7 @@ type Source = 'mic' | 'system';
 interface Conversation {
     id: number;
     created_at: string;
+    status: 'recording' | 'completed' | 'interrupted';
 }
 
 interface Turn {
@@ -35,7 +36,7 @@ const sources: Source[] = ['mic', 'system'];
 const sourceName: Record<Source, string> = { mic: 'Microphone', system: 'System audio' };
 const liveStates = new Set(['active', 'capturing', 'connected', 'listening', 'ready', 'recording', 'running', 'streaming']);
 const failureStates = new Set(['denied', 'error', 'failed', 'unavailable']);
-const dateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const dateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
 const conversations = ref<Conversation[]>([]);
 const turnsByConversation = ref<Record<number, Turn[]>>({});
 const selectedId = ref<number | null>(null);
@@ -70,9 +71,14 @@ function statusLabel(status: CaptureStatus): string {
     if (liveStates.has(status.state)) return 'Capturing';
     if (failureStates.has(status.state)) return 'Needs attention';
     switch (status.state) {
-        case 'connecting':
         case 'starting':
+            return 'Starting';
+        case 'connecting':
             return 'Connecting';
+        case 'disabled':
+            return 'Off';
+        case 'warning':
+            return 'Capturing with warning';
         case 'reconnecting':
             return 'Reconnecting';
         case 'stopping':
@@ -108,7 +114,7 @@ async function openConversation(conversationId: number): Promise<void> {
     try {
         await loadTurns(conversationId);
     } catch (cause) {
-        error.value = errorMessage(cause);
+        if (selectedId.value === conversationId) error.value = errorMessage(cause);
     } finally {
         if (openingId.value === conversationId) openingId.value = null;
     }
@@ -163,8 +169,10 @@ onMounted(async () => {
     mounted = true;
     try {
         const onTurn = await listen<TurnEvent>('desktop-turn', ({ payload }) => {
+            const view = transcript.value;
+            const nearLatest = view && view.scrollHeight - view.scrollTop - view.clientHeight < 80;
             mergeTurns(payload.conversation_id, [payload.turn]);
-            if (isRecordingHere.value) {
+            if (isRecordingHere.value && payload.conversation_id === selectedId.value && nearLatest) {
                 void nextTick(() => {
                     if (transcript.value) transcript.value.scrollTop = transcript.value.scrollHeight;
                 });
@@ -209,7 +217,8 @@ onUnmounted(() => {
             <span class="brand">Clueless</span>
             <div class="call-actions">
                 <span class="call-status" :class="{ recording: recordingId !== null }" role="status">
-                    <span class="status-dot" aria-hidden="true"></span>{{ recordingLabel }}
+                    <span class="status-dot" aria-hidden="true"></span>
+                    {{ recordingLabel }}
                 </span>
                 <button
                     v-if="recordingId === null"
@@ -238,31 +247,46 @@ onUnmounted(() => {
                             :aria-current="conversation.id === selectedId ? 'true' : undefined"
                             @click="openConversation(conversation.id)"
                         >
-                            <span>{{ displayDate(conversation.created_at) }}</span>
-                            <span v-if="conversation.id === recordingId" class="history-live">Recording</span>
+                            <time :datetime="conversation.created_at">{{ displayDate(conversation.created_at) }}</time>
+                            <span v-if="conversation.id === recordingId" class="history-state history-live">Recording</span>
+                            <span v-else-if="conversation.status === 'interrupted'" class="history-state history-interrupted">Interrupted</span>
                         </button>
                     </li>
                 </ul>
             </aside>
 
             <main class="main">
-                <header class="transcript-heading">
-                    <h1>{{ isRecordingHere ? 'Live transcript' : 'Transcript' }}</h1>
-                    <p v-if="selected">{{ displayDate(selected.created_at) }}</p>
-                </header>
-
-                <div class="sources" aria-label="Capture sources">
-                    <div v-for="source in sources" :key="source" class="source">
-                        <div class="source-title">{{ sourceName[source] }}</div>
-                        <div
-                            class="source-state"
-                            :class="{ active: liveStates.has(captureStatus[source].state), warning: failureStates.has(captureStatus[source].state) }"
-                        >
-                            <span class="status-dot" aria-hidden="true"></span>{{ statusLabel(captureStatus[source]) }}
+                <section class="sources" aria-label="Capture sources">
+                    <div v-for="source in sources" :key="source" class="source" :class="source">
+                        <div class="source-row">
+                            <span class="source-title">{{ sourceName[source] }}</span>
+                            <span
+                                class="source-state"
+                                :class="{
+                                    active: liveStates.has(captureStatus[source].state),
+                                    warning: captureStatus[source].state === 'warning' || failureStates.has(captureStatus[source].state),
+                                }"
+                                role="status"
+                            >
+                                <span class="status-dot" aria-hidden="true"></span>{{ statusLabel(captureStatus[source]) }}
+                            </span>
                         </div>
                         <p v-if="captureStatus[source].message" class="source-message">{{ captureStatus[source].message }}</p>
                     </div>
-                </div>
+                </section>
+
+                <header class="transcript-heading">
+                    <div>
+                        <h1>{{ isRecordingHere ? 'Live transcript' : 'Transcript' }}</h1>
+                        <p v-if="selected">
+                            <time :datetime="selected.created_at">{{ displayDate(selected.created_at) }}</time>
+                            <span v-if="selected.status === 'interrupted'" class="recovery-note">Interrupted</span>
+                        </p>
+                    </div>
+                    <p v-if="visibleTurns.length" class="turn-count">
+                        {{ visibleTurns.length }} saved {{ visibleTurns.length === 1 ? 'turn' : 'turns' }}
+                    </p>
+                </header>
 
                 <section ref="transcript" class="transcript" aria-label="Saved transcript turns">
                     <ol v-if="visibleTurns.length" class="turn-list" aria-live="polite" aria-relevant="additions">
@@ -275,7 +299,7 @@ onUnmounted(() => {
                         <p v-if="loadingHistory || openingId !== null">Loading transcript…</p>
                         <p v-else-if="isRecordingHere">Waiting for the first saved turn.</p>
                         <p v-else-if="selected">This call has no saved transcript turns.</p>
-                        <p v-else>Start a call to capture a transcript, or open a saved call from History.</p>
+                        <p v-else>Start a call to see its transcript here.</p>
                     </div>
                 </section>
             </main>

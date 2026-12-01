@@ -10,6 +10,7 @@ pub type Store = db::Connection<Sqlite>;
 pub struct Conversation {
     pub id: i64,
     pub created_at: String,
+    pub status: String,
 }
 
 impl Conversation {
@@ -17,6 +18,7 @@ impl Conversation {
         Ok(Self {
             id: row.try_get("id")?,
             created_at: row.try_get("created_at")?,
+            status: row.try_get("status")?,
         })
     }
 }
@@ -62,7 +64,7 @@ pub async fn create_conversation(store: &Store) -> laravel::Result<Conversation>
     // Complete the write and commit before a caller can use the conversation ID.
     let mut tx = store.begin().await?;
     let row = tx
-        .query("INSERT INTO conversations DEFAULT VALUES RETURNING id, created_at")
+        .query("INSERT INTO conversations (status) VALUES ('recording') RETURNING id, created_at, status")
         .select_one()
         .await?
         .ok_or_else(|| std::io::Error::other("conversation insert did not return a row"))?;
@@ -73,12 +75,42 @@ pub async fn create_conversation(store: &Store) -> laravel::Result<Conversation>
 
 pub async fn conversations(store: &Store) -> laravel::Result<Vec<Conversation>> {
     store
-        .query("SELECT id, created_at FROM conversations ORDER BY id DESC")
+        .query("SELECT id, created_at, status FROM conversations ORDER BY id DESC")
         .select()
         .await?
         .into_iter()
         .map(Conversation::from_row)
         .collect()
+}
+
+pub async fn recover_interrupted_conversations(store: &Store) -> laravel::Result<()> {
+    store
+        .query("UPDATE conversations SET status = 'interrupted' WHERE status = 'recording'")
+        .statement()
+        .await?;
+    Ok(())
+}
+
+pub async fn finish_conversation(
+    store: &Store,
+    id: i64,
+    interrupted: bool,
+) -> laravel::Result<bool> {
+    let status = if interrupted {
+        "interrupted"
+    } else {
+        "completed"
+    };
+    let result = store
+        .query(
+            "UPDATE conversations SET status = CASE WHEN status = 'recording' THEN ? ELSE status END
+             WHERE id = ?",
+        )
+        .bind(status)
+        .bind(id)
+        .statement()
+        .await?;
+    Ok(result.rows_affected() != 0)
 }
 
 pub async fn append_turn(
