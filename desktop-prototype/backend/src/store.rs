@@ -1,0 +1,142 @@
+use laravel::db::{
+    self,
+    sqlx::{Row, Sqlite, sqlite::SqliteRow},
+};
+use serde::Serialize;
+
+pub type Store = db::Connection<Sqlite>;
+
+#[derive(Serialize)]
+pub struct Conversation {
+    pub id: i64,
+    pub created_at: String,
+}
+
+impl Conversation {
+    fn from_row(row: SqliteRow) -> laravel::Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            created_at: row.try_get("created_at")?,
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub struct Turn {
+    pub id: i64,
+    pub source: String,
+    pub item_id: String,
+    pub text: String,
+}
+
+impl Turn {
+    fn from_row(row: SqliteRow) -> laravel::Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            source: row.try_get("source")?,
+            item_id: row.try_get("item_id")?,
+            text: row.try_get("text")?,
+        })
+    }
+}
+
+pub fn connection() -> laravel::Result<Store> {
+    db::default_connection_for::<Sqlite>()
+}
+
+pub async fn is_ready(store: &Store) -> laravel::Result<bool> {
+    let schema = store
+        .query(
+            "SELECT count(*) AS present FROM sqlite_master
+                WHERE type = 'table' AND name IN ('conversations', 'transcript_turns')",
+        )
+        .select_one()
+        .await?;
+    Ok(schema
+        .map(|row| row.try_get::<i64, _>("present"))
+        .transpose()?
+        == Some(2))
+}
+
+pub async fn create_conversation(store: &Store) -> laravel::Result<Conversation> {
+    // Complete the write and commit before a caller can use the conversation ID.
+    let mut tx = store.begin().await?;
+    let row = tx
+        .query("INSERT INTO conversations DEFAULT VALUES RETURNING id, created_at")
+        .select_one()
+        .await?
+        .ok_or_else(|| std::io::Error::other("conversation insert did not return a row"))?;
+    let conversation = Conversation::from_row(row)?;
+    tx.commit().await?;
+    Ok(conversation)
+}
+
+pub async fn conversations(store: &Store) -> laravel::Result<Vec<Conversation>> {
+    store
+        .query("SELECT id, created_at FROM conversations ORDER BY id DESC")
+        .select()
+        .await?
+        .into_iter()
+        .map(Conversation::from_row)
+        .collect()
+}
+
+pub async fn append_turn(
+    store: &Store,
+    conversation_id: i64,
+    source: &str,
+    item_id: &str,
+    text: &str,
+) -> laravel::Result<Option<(Turn, bool)>> {
+    let mut tx = store.begin().await?;
+    let inserted = tx
+        .query(
+            "INSERT INTO transcript_turns (conversation_id, source, item_id, text)
+             SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?)
+             ON CONFLICT (conversation_id, source, item_id) DO NOTHING",
+        )
+        .bind(conversation_id)
+        .bind(source.to_owned())
+        .bind(item_id.to_owned())
+        .bind(text.to_owned())
+        .bind(conversation_id)
+        .statement()
+        .await?;
+    let turn = tx
+        .query(
+            "SELECT id, source, item_id, text FROM transcript_turns
+             WHERE conversation_id = ? AND source = ? AND item_id = ?",
+        )
+        .bind(conversation_id)
+        .bind(source.to_owned())
+        .bind(item_id.to_owned())
+        .select_one()
+        .await?
+        .map(Turn::from_row)
+        .transpose()?;
+    tx.commit().await?;
+    Ok(turn.map(|turn| (turn, inserted.rows_affected() == 1)))
+}
+
+pub async fn turns(store: &Store, conversation_id: i64) -> laravel::Result<Option<Vec<Turn>>> {
+    let conversation = store
+        .query("SELECT id FROM conversations WHERE id = ?")
+        .bind(conversation_id)
+        .select_one()
+        .await?;
+    if conversation.is_none() {
+        return Ok(None);
+    }
+    let turns = store
+        .query(
+            "SELECT id, source, item_id, text FROM transcript_turns
+             WHERE conversation_id = ? ORDER BY id",
+        )
+        .bind(conversation_id)
+        .select()
+        .await?
+        .into_iter()
+        .map(Turn::from_row)
+        .collect::<laravel::Result<_>>()?;
+    Ok(Some(turns))
+}

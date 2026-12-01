@@ -1,0 +1,284 @@
+<script setup lang="ts">
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+
+type Source = 'mic' | 'system';
+
+interface Conversation {
+    id: number;
+    created_at: string;
+}
+
+interface Turn {
+    id: number;
+    source: Source;
+    item_id: string;
+    text: string;
+}
+
+interface TurnEvent {
+    conversation_id: number;
+    turn: Turn;
+}
+
+interface CaptureStatus {
+    state: string;
+    message?: string;
+}
+
+interface StatusEvent extends CaptureStatus {
+    source: Source | 'call';
+}
+
+const sources: Source[] = ['mic', 'system'];
+const sourceName: Record<Source, string> = { mic: 'Microphone', system: 'System audio' };
+const liveStates = new Set(['active', 'capturing', 'connected', 'listening', 'ready', 'recording', 'running', 'streaming']);
+const failureStates = new Set(['denied', 'error', 'failed', 'unavailable']);
+const dateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const conversations = ref<Conversation[]>([]);
+const turnsByConversation = ref<Record<number, Turn[]>>({});
+const selectedId = ref<number | null>(null);
+const recordingId = ref<number | null>(null);
+const loadingHistory = ref(true);
+const busy = ref<'start' | 'stop' | null>(null);
+const openingId = ref<number | null>(null);
+const error = ref('');
+const captureStatus = ref<Record<Source, CaptureStatus>>({
+    mic: { state: 'idle' },
+    system: { state: 'idle' },
+});
+const transcript = ref<HTMLElement>();
+const selected = computed(() => conversations.value.find((conversation) => conversation.id === selectedId.value));
+const visibleTurns = computed(() => selectedId.value === null ? [] : turnsByConversation.value[selectedId.value] ?? []);
+const isRecordingHere = computed(() => recordingId.value !== null && recordingId.value === selectedId.value);
+const recordingLabel = computed(() => {
+    if (busy.value === 'start') return 'Starting call';
+    if (busy.value === 'stop') return 'Finishing call';
+    return recordingId.value === null ? 'Ready to record' : 'Recording';
+});
+
+const disposers: UnlistenFn[] = [];
+let mounted = false;
+
+function displayDate(raw: string): string {
+    const date = new Date(raw);
+    return Number.isNaN(date.valueOf()) ? raw : dateFormatter.format(date);
+}
+
+function statusLabel(status: CaptureStatus): string {
+    if (liveStates.has(status.state)) return 'Capturing';
+    if (failureStates.has(status.state)) return 'Needs attention';
+    switch (status.state) {
+        case 'connecting':
+        case 'starting':
+            return 'Connecting';
+        case 'reconnecting':
+            return 'Reconnecting';
+        case 'stopping':
+            return 'Stopping';
+        default:
+            return 'Idle';
+    }
+}
+
+function resetCapture(state: string): void {
+    captureStatus.value = { mic: { state }, system: { state } };
+}
+
+function errorMessage(cause: unknown): string {
+    return cause instanceof Error ? cause.message : String(cause);
+}
+
+function mergeTurns(conversationId: number, incoming: Turn[]): void {
+    const turns = new Map((turnsByConversation.value[conversationId] ?? []).map((turn) => [turn.id, turn]));
+    for (const turn of incoming) turns.set(turn.id, turn);
+    turnsByConversation.value[conversationId] = [...turns.values()].sort((left, right) => left.id - right.id);
+}
+
+async function loadTurns(conversationId: number): Promise<void> {
+    const records = await invoke<Turn[]>('list_turns', { conversationId });
+    mergeTurns(conversationId, records);
+}
+
+async function openConversation(conversationId: number): Promise<void> {
+    error.value = '';
+    selectedId.value = conversationId;
+    openingId.value = conversationId;
+    try {
+        await loadTurns(conversationId);
+    } catch (cause) {
+        error.value = errorMessage(cause);
+    } finally {
+        if (openingId.value === conversationId) openingId.value = null;
+    }
+}
+
+async function loadHistory(): Promise<void> {
+    const history = await invoke<Conversation[]>('list_conversations');
+    conversations.value = [...history].sort((left, right) => right.id - left.id);
+    const first = conversations.value[0];
+    if (selectedId.value === null && first) await openConversation(first.id);
+}
+
+async function startCall(): Promise<void> {
+    if (busy.value !== null || recordingId.value !== null) return;
+    error.value = '';
+    busy.value = 'start';
+    resetCapture('starting');
+    try {
+        const conversation = await invoke<Conversation>('start_call');
+        conversations.value = [
+            conversation,
+            ...conversations.value.filter((item) => item.id !== conversation.id),
+        ];
+        recordingId.value = conversation.id;
+        selectedId.value = conversation.id;
+    } catch (cause) {
+        resetCapture('idle');
+        error.value = errorMessage(cause);
+    } finally {
+        busy.value = null;
+    }
+}
+
+async function stopCall(): Promise<void> {
+    const conversationId = recordingId.value;
+    if (busy.value !== null || conversationId === null) return;
+    error.value = '';
+    busy.value = 'stop';
+    try {
+        await invoke('stop_call');
+        recordingId.value = null;
+        resetCapture('idle');
+        await Promise.all([loadTurns(conversationId), loadHistory()]);
+    } catch (cause) {
+        error.value = errorMessage(cause);
+    } finally {
+        busy.value = null;
+    }
+}
+
+onMounted(async () => {
+    mounted = true;
+    try {
+        const onTurn = await listen<TurnEvent>('desktop-turn', ({ payload }) => {
+            mergeTurns(payload.conversation_id, [payload.turn]);
+            if (isRecordingHere.value) {
+                void nextTick(() => {
+                    if (transcript.value) transcript.value.scrollTop = transcript.value.scrollHeight;
+                });
+            }
+        });
+        if (!mounted) {
+            onTurn();
+            return;
+        }
+        disposers.push(onTurn);
+
+        const onStatus = await listen<StatusEvent>('desktop-status', ({ payload }) => {
+            if (payload.source === 'call') {
+                if (failureStates.has(payload.state) && payload.message) error.value = payload.message;
+                return;
+            }
+            captureStatus.value[payload.source] = { state: payload.state, message: payload.message };
+        });
+        if (!mounted) {
+            onStatus();
+            return;
+        }
+        disposers.push(onStatus);
+
+        await loadHistory();
+    } catch (cause) {
+        error.value = errorMessage(cause);
+    } finally {
+        loadingHistory.value = false;
+    }
+});
+
+onUnmounted(() => {
+    mounted = false;
+    for (const dispose of disposers) dispose();
+});
+</script>
+
+<template>
+    <div class="app">
+        <header class="topbar">
+            <span class="brand">Clueless</span>
+            <div class="call-actions">
+                <span class="call-status" :class="{ recording: recordingId !== null }" role="status">
+                    <span class="status-dot" aria-hidden="true"></span>{{ recordingLabel }}
+                </span>
+                <button
+                    v-if="recordingId === null"
+                    class="action primary"
+                    :disabled="busy !== null || loadingHistory"
+                    @click="startCall"
+                >
+                    Start call
+                </button>
+                <button v-else class="action danger" :disabled="busy !== null" @click="stopCall">Stop call</button>
+            </div>
+        </header>
+
+        <div v-if="error" class="error" role="alert">{{ error }}</div>
+
+        <div class="workspace">
+            <aside class="history" aria-labelledby="history-title">
+                <h2 id="history-title">History</h2>
+                <p v-if="loadingHistory" class="history-empty">Loading calls…</p>
+                <p v-else-if="!conversations.length" class="history-empty">Saved calls will appear here.</p>
+                <ul v-else class="history-list">
+                    <li v-for="conversation in conversations" :key="conversation.id">
+                        <button
+                            class="history-item"
+                            :class="{ selected: conversation.id === selectedId }"
+                            :aria-current="conversation.id === selectedId ? 'true' : undefined"
+                            @click="openConversation(conversation.id)"
+                        >
+                            <span>{{ displayDate(conversation.created_at) }}</span>
+                            <span v-if="conversation.id === recordingId" class="history-live">Recording</span>
+                        </button>
+                    </li>
+                </ul>
+            </aside>
+
+            <main class="main">
+                <header class="transcript-heading">
+                    <h1>{{ isRecordingHere ? 'Live transcript' : 'Transcript' }}</h1>
+                    <p v-if="selected">{{ displayDate(selected.created_at) }}</p>
+                </header>
+
+                <div class="sources" aria-label="Capture sources">
+                    <div v-for="source in sources" :key="source" class="source">
+                        <div class="source-title">{{ sourceName[source] }}</div>
+                        <div
+                            class="source-state"
+                            :class="{ active: liveStates.has(captureStatus[source].state), warning: failureStates.has(captureStatus[source].state) }"
+                        >
+                            <span class="status-dot" aria-hidden="true"></span>{{ statusLabel(captureStatus[source]) }}
+                        </div>
+                        <p v-if="captureStatus[source].message" class="source-message">{{ captureStatus[source].message }}</p>
+                    </div>
+                </div>
+
+                <section ref="transcript" class="transcript" aria-label="Saved transcript turns">
+                    <ol v-if="visibleTurns.length" class="turn-list" aria-live="polite" aria-relevant="additions">
+                        <li v-for="turn in visibleTurns" :key="turn.id" class="turn">
+                            <span class="turn-source" :class="turn.source">{{ sourceName[turn.source] }}</span>
+                            <p>{{ turn.text }}</p>
+                        </li>
+                    </ol>
+                    <div v-else class="empty-transcript">
+                        <p v-if="loadingHistory || openingId !== null">Loading transcript…</p>
+                        <p v-else-if="isRecordingHere">Waiting for the first saved turn.</p>
+                        <p v-else-if="selected">This call has no saved transcript turns.</p>
+                        <p v-else>Start a call to capture a transcript, or open a saved call from History.</p>
+                    </div>
+                </section>
+            </main>
+        </div>
+    </div>
+</template>

@@ -1,0 +1,130 @@
+:root {
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 14px;
+    color: #19252b;
+    background: #f7f8f7;
+    font-synthesis: none;
+    -webkit-font-smoothing: antialiased;
+    --muted: #58676d;
+    --border: #dde3e1;
+    --teal: #0c6a60;
+    --green: #168074;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { font: inherit; }
+button:focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; }
+button:disabled { opacity: 0.55; cursor: default; }
+
+.app { display: grid; grid-template-rows: auto auto minmax(0, 1fr); height: 100dvh; }
+.topbar {
+    grid-row: 1;
+    min-height: 68px;
+    padding: 12px 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    background: #ffffff;
+    border-bottom: 1px solid var(--border);
+}
+.brand { font-size: 20px; font-weight: 735; letter-spacing: -0.035em; }
+.call-actions { display: flex; align-items: center; gap: 16px; }
+.call-status { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
+.call-status.recording { color: #9a392e; }
+.status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: 0 0 6px; }
+.action {
+    border: 0;
+    border-radius: 8px;
+    padding: 9px 15px;
+    font-weight: 625;
+    color: #ffffff;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.primary { background: var(--teal); }
+.primary:hover:not(:disabled) { background: #0a574f; }
+.danger { background: #a53f32; }
+.danger:hover:not(:disabled) { background: #90372d; }
+
+.error {
+    grid-row: 2;
+    margin: 0;
+    padding: 10px 24px;
+    border-bottom: 1px solid #edd8d6;
+    color: #812f24;
+    background: #fff0ed;
+    overflow-wrap: anywhere;
+}
+.workspace { grid-row: 3; display: grid; grid-template-columns: 225px minmax(0, 1fr); min-height: 0; }
+.history {
+    overflow: auto;
+    border-right: 1px solid var(--border);
+    background: #f1f4f2;
+    padding: 25px 13px;
+}
+.history h2 {
+    margin: 0 10px 13px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #3d5056;
+}
+.history-empty { color: var(--muted); margin: 0 10px; font-size: 12px; line-height: 1.55; }
+.history-list, .turn-list { list-style: none; margin: 0; padding: 0; }
+.history-list li + li { margin-top: 3px; }
+.history-item {
+    width: 100%;
+    min-height: 38px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 4px;
+    cursor: pointer;
+    color: #35474d;
+    text-align: left;
+    font-size: 12px;
+}
+.history-item:hover { background: #e9eeeb; }
+.history-item.selected { background: #dfebe5; color: #174c41; font-weight: 630; }
+.history-live { color: #8e3328; font-size: 11px; }
+
+.main { min-width: 0; display: flex; flex-direction: column; padding: 26px 28px 16px; }
+.transcript-heading h1 { margin: 0; font-size: 28px; letter-spacing: -0.038em; font-weight: 720; }
+.transcript-heading p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 21px 0 14px; }
+.source { border: 1px solid var(--border); border-radius: 9px; background: #fff; padding: 10px 13px; }
+.source-title { font-size: 12px; font-weight: 650; }
+.source-state { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 11px; }
+.source-state.active { color: var(--green); }
+.source-state.warning { color: #9a392e; }
+.source-message { color: var(--muted); font-size: 11px; margin: 6px 0 0; word-break: break-word; }
+.transcript {
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+    background: #ffffff;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+.empty-transcript { color: var(--muted); font-size: 13px; padding: 24px; line-height: 1.55; }
+.empty-transcript p { margin: 0; }
+.turn { padding: 14px 18px; }
+.turn + .turn { border-top: 1px solid #eef1ef; }
+.turn-source { display: block; font-size: 11px; font-weight: 690; color: #176258; }
+.turn-source.system { color: #4456a0; }
+.turn p { margin: 4px 0 0; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+
+@media (max-width: 700px) {
+    .workspace { grid-template-columns: 155px minmax(0, 1fr); }
+    .topbar { padding-inline: 16px; }
+    .history { padding-inline: 8px; }
+    .main { padding-inline: 14px; }
+    .call-actions { gap: 8px; }
+    .sources { gap: 6px; }
+}

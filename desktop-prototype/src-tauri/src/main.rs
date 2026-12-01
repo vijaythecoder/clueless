@@ -1,0 +1,250 @@
+mod backend;
+mod transcribe;
+
+use std::{process::Stdio, time::Duration};
+
+use backend::{Api, Backend, Conversation, Turn, sibling};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
+    sync::{Mutex, mpsc, oneshot},
+};
+
+struct Desktop {
+    backend: Backend,
+    call: Mutex<Option<Call>>,
+}
+
+struct Call {
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Mic,
+    System,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mic => "mic",
+            Self::System => "system",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum CaptureEvent {
+    Ready { source: Source },
+    Pcm { source: Source, audio: String },
+    Error { source: Source, message: String },
+}
+
+#[derive(Clone, Serialize)]
+pub struct TurnEvent {
+    conversation_id: i64,
+    turn: Turn,
+}
+
+#[derive(Clone, Serialize)]
+struct StatusEvent {
+    source: &'static str,
+    state: &'static str,
+    message: Option<String>,
+}
+
+fn show_status(
+    app: &AppHandle,
+    source: &'static str,
+    state: &'static str,
+    message: Option<String>,
+) {
+    let _ = app.emit(
+        "desktop-status",
+        StatusEvent {
+            source,
+            state,
+            message,
+        },
+    );
+}
+
+#[tauri::command]
+async fn list_conversations(state: State<'_, Desktop>) -> Result<Vec<Conversation>, String> {
+    state.backend.api.list_conversations().await
+}
+
+#[tauri::command]
+async fn list_turns(conversation_id: i64, state: State<'_, Desktop>) -> Result<Vec<Turn>, String> {
+    state.backend.api.list_turns(conversation_id).await
+}
+
+#[tauri::command]
+async fn start_call(app: AppHandle, state: State<'_, Desktop>) -> Result<Conversation, String> {
+    let mut active = state.call.lock().await;
+    if active.as_ref().is_some_and(|call| !call.task.is_finished()) {
+        return Err("A recording is already running".into());
+    }
+    let key = std::env::var("OPENAI_API_KEY")
+        .ok()
+        .filter(|key| !key.trim().is_empty())
+        .ok_or_else(|| "Launch this prototype with OPENAI_API_KEY to start a call".to_owned())?;
+    let helper = sibling("clueless-audio").map_err(|_| "Couldn't locate the audio helper")?;
+    if !helper.is_file() {
+        return Err("The macOS audio helper is missing from this build".into());
+    }
+    let conversation = state.backend.api.start_conversation().await?;
+    let (stop, stopped) = oneshot::channel();
+    let api = state.backend.api.clone();
+    let id = conversation.id;
+    let task = tokio::spawn(async move {
+        let config = Capture {
+            app,
+            api,
+            conversation_id: id,
+            key,
+        };
+        if let Err(error) = config.record(helper, stopped).await {
+            show_status(&config.app, "call", "error", Some(error));
+        }
+    });
+    *active = Some(Call { stop, task });
+    Ok(conversation)
+}
+
+#[tauri::command]
+async fn stop_call(state: State<'_, Desktop>) -> Result<(), String> {
+    // Keep the guard until the old capture has drained. A new call cannot start in the interim.
+    let mut active = state.call.lock().await;
+    if let Some(call) = active.take() {
+        let _ = call.stop.send(());
+        call.task.await.map_err(|_| "Couldn't stop the call")?;
+    }
+    Ok(())
+}
+
+struct Capture {
+    app: AppHandle,
+    api: Api,
+    conversation_id: i64,
+    key: String,
+}
+
+impl Capture {
+    async fn record(
+        &self,
+        helper: std::path::PathBuf,
+        mut stopped: oneshot::Receiver<()>,
+    ) -> Result<(), String> {
+        show_status(&self.app, "mic", "starting", None);
+        show_status(&self.app, "system", "starting", None);
+        let mut helper = Command::new(helper)
+            .env_remove("OPENAI_API_KEY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| "Couldn't start the macOS audio helper")?;
+        let stdout = helper
+            .stdout
+            .take()
+            .ok_or("Couldn't open the audio helper output")?;
+        let mut lines = BufReader::new(stdout).lines();
+        let (mic_tx, mic) = mpsc::channel(96);
+        let (system_tx, system) = mpsc::channel(96);
+        let mut mic_tx = Some(mic_tx);
+        let mut system_tx = Some(system_tx);
+        let mic = tauri::async_runtime::spawn(transcribe::run(
+            self.app.clone(),
+            self.api.clone(),
+            self.conversation_id,
+            Source::Mic,
+            self.key.clone(),
+            mic,
+        ));
+        let system = tauri::async_runtime::spawn(transcribe::run(
+            self.app.clone(),
+            self.api.clone(),
+            self.conversation_id,
+            Source::System,
+            self.key.clone(),
+            system,
+        ));
+
+        let clean_stop = loop {
+            tokio::select! {
+                _ = &mut stopped => break true,
+                input = lines.next_line() => match input {
+                    Ok(Some(line)) => {
+                        if let Ok(event) = serde_json::from_str(&line) {
+                            match event {
+                                CaptureEvent::Ready { source } => show_status(&self.app, source.label(), "capturing", None),
+                                CaptureEvent::Error { source, message } => {
+                                    let input = match source { Source::Mic => &mut mic_tx, Source::System => &mut system_tx };
+                                    input.take();
+                                    show_status(&self.app, source.label(), "error", Some(message));
+                                }
+                                CaptureEvent::Pcm { source, audio } => {
+                                    let input = match source { Source::Mic => &mut mic_tx, Source::System => &mut system_tx };
+                                    if let Some(channel) = input
+                                        && let Err(error) = channel.try_send(audio)
+                                    {
+                                        input.take();
+                                        if matches!(error, mpsc::error::TrySendError::Full(_)) {
+                                            show_status(&self.app, source.label(), "error", Some("Audio could not keep up with transcription. This audio source stopped.".into()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => break false,
+                }
+            }
+        };
+
+        drop(helper.stdin.take());
+        drop(mic_tx);
+        drop(system_tx);
+        if tokio::time::timeout(Duration::from_millis(800), helper.wait())
+            .await
+            .is_err()
+        {
+            let _ = helper.kill().await;
+        }
+        // Both source tasks drain independently. Successful finals have already committed to SQLite.
+        let _ = tokio::join!(mic, system);
+        if !clean_stop {
+            return Err("The macOS audio helper stopped unexpectedly".into());
+        }
+        Ok(())
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let data = app.path().app_data_dir()?;
+            let backend = Backend::start(&data).map_err(std::io::Error::other)?;
+            app.manage(Desktop {
+                backend,
+                call: Mutex::new(None),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_conversations,
+            list_turns,
+            start_call,
+            stop_call
+        ])
+        .run(tauri::generate_context!())
+        .expect("Couldn't start Clueless Rust Prototype");
+}
