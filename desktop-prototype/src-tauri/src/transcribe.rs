@@ -98,6 +98,11 @@ async fn transcribe(
     show_status(app, source.label(), "listening", None);
 
     let mut segmenter = Segmenter::new(source);
+    let diagnostics = matches!(source, Source::Mic)
+        && std::env::var("CLUELESS_MICROPHONE_ONLY").as_deref() == Ok("1");
+    let mut meter = tokio::time::interval(Duration::from_secs(1));
+    let mut packets = 0u64;
+    let mut peak_rms = 0.0f32;
     let mut open = true;
     let mut remaining = 0usize;
     let mut in_order = VecDeque::<String>::new();
@@ -112,12 +117,22 @@ async fn transcribe(
             data = audio.recv(), if open => {
                 if let Some(data) = data {
                     action = segmenter.push(data);
+                    if diagnostics && let Some(rms) = action.rms {
+                        packets += 1;
+                        peak_rms = peak_rms.max(rms);
+                    }
                     idle.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(750));
                 } else {
                     open = false;
                     action.commit = segmenter.finish();
                     closing.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(8));
                 }
+            }
+            _ = meter.tick(), if diagnostics && open => {
+                show_status(app, source.label(), "listening", Some(format!(
+                    "Mic input: {packets} PCM packets · peak RMS {:.0} · speech gate {:.0}",
+                    peak_rms, segmenter.threshold
+                )));
             }
             _ = &mut idle, if open && segmenter.active_bytes > 0 => {
                 action.commit = segmenter.finish();
@@ -191,6 +206,7 @@ fn provider_error(data: &Value) -> String {
 struct Action {
     chunks: Vec<String>,
     commit: bool,
+    rms: Option<f32>,
 }
 
 struct Segmenter {
@@ -231,7 +247,8 @@ impl Segmenter {
                 value * value
             })
             .sum();
-        let speech = (energy / (bytes.len() / 2) as f32).sqrt() >= self.threshold;
+        let rms = (energy / (bytes.len() / 2) as f32).sqrt();
+        let speech = rms >= self.threshold;
         let size = bytes.len();
 
         if self.active_bytes == 0 && !speech {
@@ -242,7 +259,10 @@ impl Segmenter {
                     self.recent_bytes -= size;
                 }
             }
-            return Action::default();
+            return Action {
+                rms: Some(rms),
+                ..Action::default()
+            };
         }
 
         let mut chunks = Vec::new();
@@ -257,7 +277,11 @@ impl Segmenter {
         let commit = (self.silence_bytes >= 675 * BYTES_PER_MS
             || self.active_bytes >= 15_000 * BYTES_PER_MS)
             && self.finish();
-        Action { chunks, commit }
+        Action {
+            chunks,
+            commit,
+            rms: Some(rms),
+        }
     }
 
     fn finish(&mut self) -> bool {

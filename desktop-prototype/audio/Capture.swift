@@ -59,18 +59,38 @@ final class CaptureSource: @unchecked Sendable {
     func ready() {
         lock.lock()
         defer { lock.unlock() }
-        guard !failed else { return }
+        guard !failed, !active else { return }
         writer.send(Packet(kind: "ready", source: source))
         active = true
     }
 
-    func emit(_ buffer: AVAudioPCMBuffer) {
+    func emit(_ sample: CMSampleBuffer, readyOnFirstBuffer: Bool = false) {
+        guard CMSampleBufferDataIsReady(sample) else { return }
+        let count = CMSampleBufferGetNumSamples(sample)
+        guard count > 0, count <= Int(Int32.max),
+              let description = CMSampleBufferGetFormatDescription(sample)
+        else { return }
+        let format = AVAudioFormat(cmAudioFormatDescription: description)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count))
+        else { return }
+        buffer.frameLength = AVAudioFrameCount(count)
+        guard CMSampleBufferCopyPCMDataIntoAudioBufferList(
+            sample, at: 0, frameCount: Int32(count), into: buffer.mutableAudioBufferList
+        ) == noErr else {
+            fail("Could not read PCM from the \(source == .mic ? "microphone" : "system audio") stream.")
+            return
+        }
+
         lock.lock()
         defer { lock.unlock() }
-        guard active else { return }
+        guard !failed, active || readyOnFirstBuffer else { return }
         do {
             let data = try encoder.encode(buffer)
             guard !data.isEmpty else { return }
+            if !active {
+                writer.send(Packet(kind: "ready", source: source))
+                active = true
+            }
             if !writer.send(Packet(kind: "pcm", source: source, audio: data.base64EncodedString())) {
                 failLocked("The app stopped receiving this audio stream.")
             }
@@ -93,13 +113,23 @@ final class CaptureSource: @unchecked Sendable {
     }
 }
 
-@MainActor
-final class MicrophoneCapture {
+final class MicrophoneCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let source: CaptureSource
-    private let engine = AVAudioEngine()
+    private let deviceName: String?
+    private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "com.clueless.desktop-audio.microphone-session", qos: .userInitiated)
+    private let sampleQueue = DispatchQueue(label: "com.clueless.desktop-audio.microphone", qos: .userInitiated)
+    private var runtimeErrorObserver: NSObjectProtocol?
 
-    init(source: CaptureSource) {
+    init(source: CaptureSource, deviceName: String?) {
         self.source = source
+        self.deviceName = deviceName
+    }
+
+    deinit {
+        if let runtimeErrorObserver {
+            NotificationCenter.default.removeObserver(runtimeErrorObserver)
+        }
     }
 
     func start() async {
@@ -107,22 +137,68 @@ final class MicrophoneCapture {
             source.fail("Allow microphone access for Clueless in System Settings → Privacy & Security → Microphone.")
             return
         }
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            source.fail("No active microphone input is available.")
+
+        sessionQueue.async { [self] in
+            startSession()
+        }
+    }
+
+    private func selectedDevice() -> AVCaptureDevice? {
+        let defaultDevice = AVCaptureDevice.default(for: .audio)
+        guard let deviceName else { return defaultDevice }
+        if let defaultDevice, defaultDevice.localizedName.caseInsensitiveCompare(deviceName) == .orderedSame {
+            return defaultDevice
+        }
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified
+        )
+        return discovery.devices.first {
+            $0.localizedName.caseInsensitiveCompare(deviceName) == .orderedSame
+        }
+    }
+
+    private func startSession() {
+        guard deviceName != "" else {
+            source.fail("Provide a microphone display name after --microphone-device.")
             return
         }
-        input.installTap(onBus: 0, bufferSize: 1_024, format: format) { [source] buffer, _ in
-            source.emit(buffer)
+        guard let device = selectedDevice() else {
+            source.fail(deviceName == nil
+                ? "No default microphone input is available."
+                : "The requested microphone is unavailable.")
+            return
         }
         do {
-            try engine.start()
-            source.ready()
+            let input = try AVCaptureDeviceInput(device: device)
+            guard session.canAddInput(input) else {
+                source.fail("The selected microphone could not be added to the capture session.")
+                return
+            }
+            session.addInput(input)
+            let output = AVCaptureAudioDataOutput()
+            output.audioSettings = nil
+            output.setSampleBufferDelegate(self, queue: sampleQueue)
+            guard session.canAddOutput(output) else {
+                source.fail("The capture session could not expose microphone samples.")
+                return
+            }
+            session.addOutput(output)
+            runtimeErrorObserver = NotificationCenter.default.addObserver(
+                forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil
+            ) { [source] _ in
+                source.fail("The microphone capture session encountered an error.")
+            }
+            session.startRunning()
+            if !session.isRunning {
+                source.fail("The selected microphone could not be started.")
+            }
         } catch {
-            input.removeTap(onBus: 0)
-            source.fail("The selected microphone could not be started.")
+            source.fail("The selected microphone could not be opened.")
         }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        source.emit(sample, readyOnFirstBuffer: true)
     }
 }
 
@@ -169,23 +245,8 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .audio, CMSampleBufferDataIsReady(sample) else { return }
-        let count = CMSampleBufferGetNumSamples(sample)
-        guard count > 0, count <= Int(Int32.max),
-              let description = CMSampleBufferGetFormatDescription(sample)
-        else { return }
-        let format = AVAudioFormat(cmAudioFormatDescription: description)
-        guard let audio = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count))
-        else { return }
-        audio.frameLength = AVAudioFrameCount(count)
-        let result = CMSampleBufferCopyPCMDataIntoAudioBufferList(
-            sample, at: 0, frameCount: Int32(count), into: audio.mutableAudioBufferList
-        )
-        guard result == noErr else {
-            source.fail("Could not read PCM from the system audio stream.")
-            return
-        }
-        source.emit(audio)
+        guard type == .audio else { return }
+        source.emit(sample)
     }
 }
 
@@ -200,10 +261,15 @@ enum CluelessAudioCapture {
         }
 
         let writer = PacketWriter()
-        let microphone = MicrophoneCapture(source: CaptureSource(.mic, writer: writer))
-        let system = CommandLine.arguments.contains("--microphone-only")
-            ? nil
-            : SystemAudioCapture(source: CaptureSource(.system, writer: writer))
+        let arguments = CommandLine.arguments
+        let microphoneOnly = arguments.contains("--microphone-only")
+        var deviceName: String?
+        if microphoneOnly, let index = arguments.firstIndex(of: "--microphone-device") {
+            deviceName = arguments.dropFirst(index + 1).first
+                .flatMap { $0.hasPrefix("--") ? nil : $0 } ?? ""
+        }
+        let microphone = MicrophoneCapture(source: CaptureSource(.mic, writer: writer), deviceName: deviceName)
+        let system = microphoneOnly ? nil : SystemAudioCapture(source: CaptureSource(.system, writer: writer))
         async let micStarted: Void = microphone.start()
         async let systemStarted: Void? = system?.start()
         _ = await (micStarted, systemStarted)

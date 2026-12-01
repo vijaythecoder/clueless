@@ -24,6 +24,6 @@ cargo build --locked --manifest-path backend/Cargo.toml
 python3 backend/tests/smoke.py backend/target/debug/clueless-desktop-backend
 ```
 
-Set `CLUELESS_MICROPHONE_ONLY=1` in the app process environment to test only the selected microphone. In this mode the helper does not open ScreenCaptureKit or a system-audio transcription session.
+Set `CLUELESS_MICROPHONE_ONLY=1` in the app process environment to test only the microphone. Optionally set `CLUELESS_MICROPHONE_DEVICE` to its exact macOS display name to select a specific device. The microphone status shows the PCM packet count and peak input level. This mode leaves system audio off.
 
 For the desktop recovery check, start a test call with distinct microphone and remote speech, wait for both source labels to appear on saved turns, and force-quit the app during the call. Relaunch the same bundle and open the call in History. The same finalized turns should appear once, in the same conversation.

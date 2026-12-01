@@ -155,6 +155,11 @@ impl Capture {
         if microphone_only {
             // The audio helper omits ScreenCaptureKit entirely for isolated mic tests.
             helper.arg("--microphone-only");
+            if let Ok(device) = std::env::var("CLUELESS_MICROPHONE_DEVICE")
+                && !device.trim().is_empty()
+            {
+                helper.arg("--microphone-device").arg(device);
+            }
             show_status(
                 &self.app,
                 "system",
