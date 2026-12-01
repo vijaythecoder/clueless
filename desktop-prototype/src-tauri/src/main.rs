@@ -364,6 +364,7 @@ fn main() {
             teams::teams_connection,
             teams::save_teams_connection,
             teams::start_teams_call,
+            teams::open_teams_link,
             teams::resume_teams_call,
             start_call,
             stop_call

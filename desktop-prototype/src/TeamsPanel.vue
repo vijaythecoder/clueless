@@ -82,6 +82,14 @@ function start() {
     }
 }
 
+async function openMeeting() {
+    try {
+        await invoke('open_teams_link', { meetingUrl: meetingUrl.value.trim() });
+    } catch (cause) {
+        joinError.value = String(cause);
+    }
+}
+
 function resume() {
     const id = props.resumeConversationId;
     if (id != null && !disabled.value && connectionReady.value) emit('resume', id);
@@ -102,6 +110,7 @@ function resume() {
                     <span>I'm authorized to have the bot join and transcribe this meeting.</span>
                 </label>
                 <button class="action primary" :disabled="disabled || !connectionReady || !approved || !meetingUrl.trim()">Send bot to meeting</button>
+                <button class="action secondary" type="button" :disabled="!meetingUrl.trim()" @click="openMeeting">Open Teams meeting</button>
             </form>
             <p v-if="joinError" class="teams-error" role="alert">{{ joinError }}</p>
             <p v-if="statusText" role="status">{{ statusText }}</p>

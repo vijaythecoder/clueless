@@ -186,6 +186,40 @@ impl Hosted {
     }
 }
 
+fn meeting_link(meeting_url: &str) -> Result<Url, String> {
+    let url = Url::parse(meeting_url.trim()).map_err(|_| "Enter a Microsoft Teams meeting link")?;
+    let host = url.host_str().unwrap_or_default();
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !(host == "teams.microsoft.com"
+            || host == "teams.live.com"
+            || host == "teams.cloud.microsoft")
+        || !(url.path().starts_with("/meet/") || url.path().starts_with("/l/meetup-join/"))
+    {
+        return Err("Enter a Microsoft Teams meeting link".into());
+    }
+    Ok(url)
+}
+
+#[tauri::command]
+pub async fn open_teams_link(meeting_url: String) -> Result<(), String> {
+    let url = meeting_link(&meeting_url)?;
+    let status = tokio::process::Command::new("/usr/bin/open")
+        .arg(url.as_str())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await
+        .map_err(|_| "Couldn't open the Teams link")?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| "Couldn't open the Teams link".into())
+}
+
 #[tauri::command]
 pub async fn start_teams_call(
     app: AppHandle,
@@ -196,18 +230,7 @@ pub async fn start_teams_call(
 ) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     ensure_idle(active.as_ref())?;
-    let url = Url::parse(meeting_url.trim()).map_err(|_| "Enter a Microsoft Teams meeting link")?;
-    let host = url.host_str().unwrap_or_default();
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || !(host == "teams.microsoft.com"
-            || host == "teams.live.com"
-            || host == "teams.cloud.microsoft")
-        || !(url.path().starts_with("/meet/") || url.path().starts_with("/l/meetup-join/"))
-    {
-        return Err("Enter a Microsoft Teams meeting link".into());
-    }
+    let url = meeting_link(&meeting_url)?;
     let hosted = Hosted::new().await?;
     let remote: RemoteCapture = hosted
         .request(
@@ -221,7 +244,18 @@ pub async fn start_teams_call(
     }
     let api = &state.backend.api;
     let linked = attach(api, &hosted, &remote.id).await?;
-    *active = Some(spawn(app, api.clone(), hosted, linked.id, remote.id, template_id, sales_tools_enabled.unwrap_or(false)).await);
+    *active = Some(
+        spawn(
+            app,
+            api.clone(),
+            hosted,
+            linked.id,
+            remote.id,
+            template_id,
+            sales_tools_enabled.unwrap_or(false),
+        )
+        .await,
+    );
     Ok(linked)
 }
 
