@@ -1,7 +1,14 @@
 mod backend;
 mod transcribe;
 
-use std::{process::Stdio, time::Duration};
+use std::{
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use backend::{Api, Backend, Conversation, Turn, sibling};
 use serde::{Deserialize, Serialize};
@@ -161,6 +168,8 @@ impl Capture {
         let (system_tx, system) = mpsc::channel(96);
         let mut mic_tx = Some(mic_tx);
         let mut system_tx = Some(system_tx);
+        let mic_ready = Arc::new(AtomicBool::new(false));
+        let system_ready = Arc::new(AtomicBool::new(false));
         let mut mic = Some(mic);
         let mut system = Some(system);
         let mut workers = Vec::with_capacity(2);
@@ -173,11 +182,14 @@ impl Capture {
                         if let Ok(event) = serde_json::from_str(&line) {
                             match event {
                                 CaptureEvent::Ready { source } => {
-                                    let channel = match source { Source::Mic => &mut mic, Source::System => &mut system };
+                                    let (channel, ready) = match source {
+                                        Source::Mic => (&mut mic, &mic_ready),
+                                        Source::System => (&mut system, &system_ready),
+                                    };
                                     if let Some(channel) = channel.take() {
                                         workers.push(tokio::spawn(transcribe::run(
                                             self.app.clone(), self.api.clone(), self.conversation_id,
-                                            source, self.key.clone(), channel,
+                                            source, self.key.clone(), channel, ready.clone(),
                                         )));
                                     }
                                 }
@@ -187,8 +199,14 @@ impl Capture {
                                     show_status(&self.app, source.label(), "error", Some(message));
                                 }
                                 CaptureEvent::Pcm { source, audio } => {
-                                    let input = match source { Source::Mic => &mut mic_tx, Source::System => &mut system_tx };
-                                    if let Some(channel) = input
+                                    let (input, ready) = match source {
+                                        Source::Mic => (&mut mic_tx, &mic_ready),
+                                        Source::System => (&mut system_tx, &system_ready),
+                                    };
+                                    // While the source is connecting, do not queue audio the user has not been
+                                    // told the app can transcribe yet.
+                                    if ready.load(Ordering::Acquire)
+                                        && let Some(channel) = input
                                         && let Err(error) = channel.try_send(audio)
                                     {
                                         input.take();

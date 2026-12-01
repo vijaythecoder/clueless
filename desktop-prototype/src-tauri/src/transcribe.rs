@@ -1,5 +1,9 @@
 use std::{
     collections::{HashMap, VecDeque},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -25,8 +29,10 @@ pub async fn run(
     source: Source,
     key: String,
     audio: mpsc::Receiver<String>,
+    ready: Arc<AtomicBool>,
 ) {
-    let result = transcribe(&app, &api, conversation_id, source, &key, audio).await;
+    let result = transcribe(&app, &api, conversation_id, source, &key, audio, &ready).await;
+    ready.store(false, Ordering::Release);
     if let Err(error) = result {
         eprintln!("{}: {error}", source.label());
         show_status(&app, source.label(), "error", Some(error));
@@ -40,6 +46,7 @@ async fn transcribe(
     source: Source,
     key: &str,
     mut audio: mpsc::Receiver<String>,
+    ready: &AtomicBool,
 ) -> Result<(), String> {
     let mut request = TRANSCRIPTION_URL
         .into_client_request()
@@ -87,6 +94,7 @@ async fn transcribe(
     })
     .await
     .map_err(|_| "OpenAI did not acknowledge the transcription session")??;
+    ready.store(true, Ordering::Release);
     show_status(app, source.label(), "listening", None);
 
     let mut segmenter = Segmenter::new(source);
