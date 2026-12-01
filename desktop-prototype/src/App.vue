@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import CoachPanel from './CoachPanel.vue';
 import HistoryDetails from './HistoryDetails.vue';
+import Participants from './Participants.vue';
 import Settings from './Settings.vue';
 import TeamsPanel from './TeamsPanel.vue';
 import TemplatesPanel from './TemplatesPanel.vue';
@@ -443,6 +444,8 @@ onUnmounted(() => {
                     @evidence="showEvidence"
                 />
                 <div v-if="meetingView === 'details'" class="conversation-details">
+                    <Participants v-if="selected?.is_teams" :conversation-id="selectedId"
+                        :refresh-key="visibleTurns.length" />
                     <HistoryDetails :conversation-id="selectedId" :recording="recordingId !== null"
                         @changed="loadHistory" @deleted="removeFromHistory" />
                 </div>

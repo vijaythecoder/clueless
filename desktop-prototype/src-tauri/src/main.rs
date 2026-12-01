@@ -1,6 +1,7 @@
 mod backend;
 mod coach;
 mod history;
+mod participants;
 mod settings;
 mod teams;
 mod templates;
@@ -342,6 +343,8 @@ fn main() {
             history::update_conversation,
             history::delete_conversation,
             history::import_legacy_history,
+            participants::list_participants,
+            participants::assign_salesperson,
             templates::templates,
             variables::variables,
             settings::openai_key_status,

@@ -1,5 +1,6 @@
 mod coach;
 mod history;
+mod participants;
 mod store;
 mod teams;
 mod templates;
@@ -167,6 +168,7 @@ fn main() -> ExitCode {
                 });
                 history::routes(route, credentials.clone());
                 teams::routes(route, credentials.clone());
+                participants::routes(route, credentials.clone());
                 let template_credentials = credentials.clone();
                 route.post("/templates", move |request: Request| {
                     templates::handle(request, template_credentials.clone())
