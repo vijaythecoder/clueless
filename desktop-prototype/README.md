@@ -11,7 +11,7 @@ npm ci
 ./build-local.sh
 ```
 
-The bundle is written to `src-tauri/target/debug/bundle/macos/Clueless Rust Prototype.app`. To record, launch the bundle executable with `OPENAI_API_KEY` set in the environment. History can open without that variable. Allow the app to use the microphone and Screen & System Audio Recording when prompted. Restart the app if macOS requests it after a permission change.
+The bundle is written to `src-tauri/target/debug/bundle/macos/Clueless Rust Prototype.app`. Copy the signed app to `~/Applications` and open that copy once so macOS can find it by bundle ID. Add the installed copy under Privacy & Security → Screen & System Audio Recording if the app is missing from that list, then fully quit and relaunch. Allow microphone access when prompted. Recording requires `OPENAI_API_KEY` in the app process environment. History can open without that variable.
 
 The prototype uses two independent OpenAI Realtime transcription sessions. During recording it sends microphone and system audio to OpenAI and stores finalized text locally. The second app can be installed alongside the desktop app with its own macOS permissions and data directory.
 
