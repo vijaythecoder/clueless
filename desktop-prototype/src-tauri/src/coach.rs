@@ -57,22 +57,40 @@ pub async fn analyze_conversation(
     generate(api, conversation_id, &preset, &key).await
 }
 
-pub async fn preset(_api: &Api, id: &str) -> Result<Preset, String> {
-    let prompt = match id {
-        "standup" => {
-            "Capture completed work, work in progress, blockers, and explicit owners or next steps."
-        }
-        "sales" => {
-            "Capture pain points, buying signals, objections, commitments and recommended next questions."
-        }
-        "customer-success" => {
-            "Capture adoption, risk, customer feedback, commitments, and next steps."
-        }
-        _ => return Err("Select a supported coaching template".into()),
+pub async fn preset(api: &Api, id: &str) -> Result<Preset, String> {
+    #[derive(Deserialize)]
+    struct Resolved {
+        prompt: String,
+        talking_points: Vec<String>,
+        missing: Vec<String>,
+    }
+    let resolved: Resolved = api
+        .local_action("templates", &json!({"action":"resolve","id":id}))
+        .await
+        .map_err(|_| "The selected coaching template could not be loaded")?;
+    if !resolved.missing.is_empty() {
+        return Err(format!(
+            "Set these template variables to enable coaching: {}",
+            resolved.missing.join(", ")
+        ));
+    }
+    let prompt = if resolved.talking_points.is_empty() {
+        resolved.prompt
+    } else {
+        format!(
+            "{}
+Talking points:
+{}",
+            resolved.prompt,
+            resolved.talking_points.join(
+                "
+"
+            )
+        )
     };
     Ok(Preset {
         id: id.into(),
-        prompt: prompt.into(),
+        prompt,
     })
 }
 

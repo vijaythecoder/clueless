@@ -4,6 +4,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import CoachPanel from './CoachPanel.vue';
 import Settings from './Settings.vue';
+import TemplatesPanel from './TemplatesPanel.vue';
+import VariablesPanel from './VariablesPanel.vue';
 
 type Source = 'mic' | 'system';
 
@@ -52,16 +54,21 @@ const captureStatus = ref<Record<Source, CaptureStatus>>({
     system: { state: 'idle' },
 });
 const transcript = ref<HTMLElement>();
-const appPage = ref<'calls' | 'settings'>('calls');
+const appPage = ref<'calls' | 'settings' | 'templates' | 'variables'>('calls');
 const meetingView = ref<'transcript' | 'coach'>('transcript');
 const liveTemplate = ref('');
 const activeTemplate = ref('');
 const coachStatus = ref('');
-const templateOptions = ref([
-    { id: 'standup', name: 'Standup' },
-    { id: 'sales', name: 'Sales' },
-    { id: 'customer-success', name: 'Customer Success' },
-]);
+const templateOptions = ref<{ id: string; name: string }[]>([]);
+async function loadTemplates() {
+    try {
+        const data = await invoke<{ templates: { id: string; name: string }[] }>('templates', { request: { action: 'list' } });
+        templateOptions.value = data.templates;
+        if (liveTemplate.value && !templateOptions.value.some(item => item.id === liveTemplate.value)) liveTemplate.value = '';
+    } catch (cause) {
+        coachStatus.value = errorMessage(cause);
+    }
+}
 
 function showEvidence(turnId: number) {
     meetingView.value = 'transcript';
@@ -221,7 +228,7 @@ onMounted(async () => {
         }
         disposers.push(onStatus);
 
-        await loadHistory();
+        await Promise.all([loadHistory(), loadTemplates()]);
     } catch (cause) {
         error.value = errorMessage(cause);
     } finally {
@@ -242,6 +249,8 @@ onUnmounted(() => {
                 <span class="brand">Clueless</span>
                 <nav aria-label="Clueless">
                     <button type="button" :aria-current="appPage === 'calls' ? 'page' : undefined" @click="appPage = 'calls'">Calls</button>
+                    <button type="button" :aria-current="appPage === 'templates' ? 'page' : undefined" @click="appPage = 'templates'">Templates</button>
+                    <button type="button" :aria-current="appPage === 'variables' ? 'page' : undefined" @click="appPage = 'variables'">Variables</button>
                     <button type="button" :aria-current="appPage === 'settings' ? 'page' : undefined" @click="appPage = 'settings'">Settings</button>
                 </nav>
             </div>
@@ -272,6 +281,8 @@ onUnmounted(() => {
         <div v-if="error" class="error" role="alert">{{ error }}</div>
 
         <div v-if="appPage === 'settings'" class="management-page"><Settings /></div>
+        <div v-if="appPage === 'templates'" class="management-page"><TemplatesPanel @changed="loadTemplates" /></div>
+        <div v-if="appPage === 'variables'" class="management-page"><VariablesPanel /></div>
         <div v-show="appPage === 'calls'" class="workspace">
             <aside class="history" aria-labelledby="history-title">
                 <h2 id="history-title">History</h2>

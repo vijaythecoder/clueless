@@ -1,5 +1,7 @@
 mod coach;
 mod store;
+mod templates;
+mod variables;
 
 use std::{env, fs::OpenOptions, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
@@ -158,6 +160,14 @@ fn main() -> ExitCode {
                 let new_credentials = credentials.clone();
                 route.post("/conversations", move |request: Request| {
                     create_conversation(request, new_credentials.clone())
+                });
+                let template_credentials = credentials.clone();
+                route.post("/templates", move |request: Request| {
+                    templates::handle(request, template_credentials.clone())
+                });
+                let variable_credentials = credentials.clone();
+                route.post("/variables", move |request: Request| {
+                    variables::handle(request, variable_credentials.clone())
                 });
                 let coach_reads = credentials.clone();
                 route.get(

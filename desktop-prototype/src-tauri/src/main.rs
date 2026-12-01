@@ -1,7 +1,9 @@
 mod backend;
 mod coach;
 mod settings;
+mod templates;
 mod transcribe;
+mod variables;
 
 use std::{
     process::Stdio,
@@ -107,9 +109,16 @@ async fn start_call(
         return Err("A recording is already running".into());
     }
     let key = openai_api_key().await?;
-    let coaching = match template_id {
-        Some(id) => Some(coach::preset(&state.backend.api, &id).await?),
-        None => None,
+    let coaching = if let Some(id) = template_id {
+        match coach::preset(&state.backend.api, &id).await {
+            Ok(preset) => Some(preset),
+            Err(error) => {
+                show_status(&app, "coach", "warning", Some(error));
+                None
+            }
+        }
+    } else {
+        None
     };
     let helper = sibling("clueless-audio").map_err(|_| "Couldn't locate the audio helper")?;
     if !helper.is_file() {
@@ -121,6 +130,16 @@ async fn start_call(
     let id = conversation.id;
     let coach_updates = coaching.map(|preset| {
         let (updates, reader) = watch::channel(());
+        let record_usage = api.clone();
+        let template_id = preset.id.clone();
+        tokio::spawn(async move {
+            let _: Result<serde_json::Value, String> = record_usage
+                .local_action(
+                    "templates",
+                    &serde_json::json!({"action":"use","id":template_id}),
+                )
+                .await;
+        });
         tokio::spawn(coach::run(
             app.clone(),
             api.clone(),
@@ -308,6 +327,8 @@ fn main() {
             list_turns,
             coach::list_coach_runs,
             coach::analyze_conversation,
+            templates::templates,
+            variables::variables,
             settings::openai_key_status,
             settings::save_openai_key,
             settings::remove_openai_key,
