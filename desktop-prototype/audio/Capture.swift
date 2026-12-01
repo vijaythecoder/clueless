@@ -201,12 +201,14 @@ enum CluelessAudioCapture {
 
         let writer = PacketWriter()
         let microphone = MicrophoneCapture(source: CaptureSource(.mic, writer: writer))
-        let system = SystemAudioCapture(source: CaptureSource(.system, writer: writer))
+        let system = CommandLine.arguments.contains("--microphone-only")
+            ? nil
+            : SystemAudioCapture(source: CaptureSource(.system, writer: writer))
         async let micStarted: Void = microphone.start()
-        async let systemStarted: Void = system.start()
+        async let systemStarted: Void? = system?.start()
         _ = await (micStarted, systemStarted)
 
-        // Keep both capture objects alive while stdin belongs to the parent app.
+        // Keep the selected capture sources alive while stdin belongs to the parent app.
         while true {
             try? await Task.sleep(for: .seconds(60))
             withExtendedLifetime((microphone, system)) {}

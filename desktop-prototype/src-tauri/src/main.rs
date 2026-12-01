@@ -149,9 +149,22 @@ impl Capture {
         helper: std::path::PathBuf,
         mut stopped: oneshot::Receiver<()>,
     ) -> Result<(), String> {
+        let microphone_only = std::env::var("CLUELESS_MICROPHONE_ONLY").as_deref() == Ok("1");
         show_status(&self.app, "mic", "starting", None);
-        show_status(&self.app, "system", "starting", None);
-        let mut helper = Command::new(helper)
+        let mut helper = Command::new(helper);
+        if microphone_only {
+            // The audio helper omits ScreenCaptureKit entirely for isolated mic tests.
+            helper.arg("--microphone-only");
+            show_status(
+                &self.app,
+                "system",
+                "idle",
+                Some("System audio is disabled for this microphone test.".into()),
+            );
+        } else {
+            show_status(&self.app, "system", "starting", None);
+        }
+        let mut helper = helper
             .env_remove("OPENAI_API_KEY")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
