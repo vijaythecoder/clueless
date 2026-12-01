@@ -10,5 +10,7 @@
     <string>Clueless uses your microphone to transcribe your side of an active call.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Clueless captures system audio to transcribe the remote side of an active call.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Clueless uses this macOS permission to capture call audio.</string>
 </dict>
 </plist>

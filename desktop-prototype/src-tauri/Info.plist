@@ -6,5 +6,7 @@
     <string>Clueless transcribes your microphone when you start a call.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Clueless transcribes system audio when you start a call.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Clueless uses this macOS permission to capture call audio.</string>
 </dict>
 </plist>

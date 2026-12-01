@@ -28,6 +28,7 @@ pub async fn run(
 ) {
     let result = transcribe(&app, &api, conversation_id, source, &key, audio).await;
     if let Err(error) = result {
+        eprintln!("{}: {error}", source.label());
         show_status(&app, source.label(), "error", Some(error));
     }
 }
@@ -93,8 +94,9 @@ async fn transcribe(
     let mut remaining = 0usize;
     let mut in_order = VecDeque::<String>::new();
     let mut received = HashMap::<String, Option<String>>::new();
+    let idle = tokio::time::sleep(Duration::from_secs(3600));
     let closing = tokio::time::sleep(Duration::from_secs(3600));
-    tokio::pin!(closing);
+    tokio::pin!(idle, closing);
 
     loop {
         let mut action = Action::default();
@@ -102,11 +104,15 @@ async fn transcribe(
             data = audio.recv(), if open => {
                 if let Some(data) = data {
                     action = segmenter.push(data);
+                    idle.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(750));
                 } else {
                     open = false;
                     action.commit = segmenter.finish();
                     closing.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(8));
                 }
+            }
+            _ = &mut idle, if open && segmenter.active_bytes > 0 => {
+                action.commit = segmenter.finish();
             }
             _ = &mut closing, if !open => return Err("OpenAI timed out while finalizing the last turn".into()),
             event = socket.next() => {

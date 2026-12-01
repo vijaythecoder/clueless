@@ -161,22 +161,9 @@ impl Capture {
         let (system_tx, system) = mpsc::channel(96);
         let mut mic_tx = Some(mic_tx);
         let mut system_tx = Some(system_tx);
-        let mic = tauri::async_runtime::spawn(transcribe::run(
-            self.app.clone(),
-            self.api.clone(),
-            self.conversation_id,
-            Source::Mic,
-            self.key.clone(),
-            mic,
-        ));
-        let system = tauri::async_runtime::spawn(transcribe::run(
-            self.app.clone(),
-            self.api.clone(),
-            self.conversation_id,
-            Source::System,
-            self.key.clone(),
-            system,
-        ));
+        let mut mic = Some(mic);
+        let mut system = Some(system);
+        let mut workers = Vec::with_capacity(2);
 
         let clean_stop = loop {
             tokio::select! {
@@ -185,7 +172,15 @@ impl Capture {
                     Ok(Some(line)) => {
                         if let Ok(event) = serde_json::from_str(&line) {
                             match event {
-                                CaptureEvent::Ready { source } => show_status(&self.app, source.label(), "capturing", None),
+                                CaptureEvent::Ready { source } => {
+                                    let channel = match source { Source::Mic => &mut mic, Source::System => &mut system };
+                                    if let Some(channel) = channel.take() {
+                                        workers.push(tokio::spawn(transcribe::run(
+                                            self.app.clone(), self.api.clone(), self.conversation_id,
+                                            source, self.key.clone(), channel,
+                                        )));
+                                    }
+                                }
                                 CaptureEvent::Error { source, message } => {
                                     let input = match source { Source::Mic => &mut mic_tx, Source::System => &mut system_tx };
                                     input.take();
@@ -220,7 +215,11 @@ impl Capture {
             let _ = helper.kill().await;
         }
         // Both source tasks drain independently. Successful finals have already committed to SQLite.
-        let _ = tokio::join!(mic, system);
+        for worker in workers {
+            if worker.await.is_err() {
+                return Err("A transcription worker stopped unexpectedly".into());
+            }
+        }
         if !clean_stop {
             return Err("The macOS audio helper stopped unexpectedly".into());
         }
@@ -229,6 +228,9 @@ impl Capture {
 }
 
 fn main() {
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("Couldn't initialize TLS for OpenAI transcription");
     tauri::Builder::default()
         .setup(|app| {
             let data = app.path().app_data_dir()?;
