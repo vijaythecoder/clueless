@@ -17,6 +17,7 @@ pub struct Conversation {
     pub created_at: String,
     pub status: String,
     pub title: Option<String>,
+    pub is_teams: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

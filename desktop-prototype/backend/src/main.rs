@@ -1,6 +1,7 @@
 mod coach;
 mod history;
 mod store;
+mod teams;
 mod templates;
 mod variables;
 
@@ -46,6 +47,8 @@ struct TurnInput {
     source: Source,
     item_id: String,
     text: String,
+    speaker: Option<String>,
+    participant_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -163,6 +166,7 @@ fn main() -> ExitCode {
                     create_conversation(request, new_credentials.clone())
                 });
                 history::routes(route, credentials.clone());
+                teams::routes(route, credentials.clone());
                 let template_credentials = credentials.clone();
                 route.post("/templates", move |request: Request| {
                     templates::handle(request, template_credentials.clone())
@@ -351,10 +355,29 @@ async fn append_turn(id: i64, request: Request, token: Arc<[u8; 32]>) -> ApiResu
         return Err(StatusCode::BAD_REQUEST);
     }
     let store = store::connection().map_err(database_error)?;
-    let (turn, inserted) = store::append_turn(&store, id, body.source.as_str(), item_id, text)
-        .await
-        .map_err(database_error)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    if body
+        .speaker
+        .as_ref()
+        .is_some_and(|name| name.chars().count() > 500)
+        || body
+            .participant_id
+            .as_ref()
+            .is_some_and(|id| id.len() > 128)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let (turn, inserted) = store::append_turn(
+        &store,
+        id,
+        body.source.as_str(),
+        item_id,
+        text,
+        body.speaker.as_deref(),
+        body.participant_id.as_deref(),
+    )
+    .await
+    .map_err(database_error)?
+    .ok_or(StatusCode::NOT_FOUND)?;
     reply(
         if inserted {
             StatusCode::CREATED

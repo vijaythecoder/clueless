@@ -5,6 +5,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import CoachPanel from './CoachPanel.vue';
 import HistoryDetails from './HistoryDetails.vue';
 import Settings from './Settings.vue';
+import TeamsPanel from './TeamsPanel.vue';
 import TemplatesPanel from './TemplatesPanel.vue';
 import VariablesPanel from './VariablesPanel.vue';
 
@@ -14,6 +15,7 @@ interface Conversation {
     id: number;
     created_at: string;
     title?: string | null;
+    is_teams?: boolean;
     status: 'recording' | 'completed' | 'interrupted';
 }
 
@@ -37,7 +39,7 @@ interface CaptureStatus {
 }
 
 interface StatusEvent extends CaptureStatus {
-    source: Source | 'call' | 'coach';
+    source: Source | 'call' | 'coach' | 'teams';
 }
 
 const sources: Source[] = ['mic', 'system'];
@@ -58,11 +60,15 @@ const captureStatus = ref<Record<Source, CaptureStatus>>({
     system: { state: 'idle' },
 });
 const transcript = ref<HTMLElement>();
-const appPage = ref<'calls' | 'settings' | 'templates' | 'variables'>('calls');
+const appPage = ref<'calls' | 'settings' | 'templates' | 'variables' | 'teams'>('calls');
 const meetingView = ref<'transcript' | 'coach' | 'details'>('transcript');
 const liveTemplate = ref('');
 const activeTemplate = ref('');
 const coachStatus = ref('');
+const teamsStatus = ref<CaptureStatus>({ state: 'idle' });
+const earlyEnded = new Set<number>();
+const isTeamsRecording = computed(() => conversations.value.some(item => item.id === recordingId.value && item.is_teams));
+
 const templateOptions = ref<{ id: string; name: string }[]>([]);
 async function loadTemplates() {
     try {
@@ -110,6 +116,10 @@ function statusLabel(status: CaptureStatus): string {
             return 'Capturing with warning';
         case 'reconnecting':
             return 'Reconnecting';
+        case 'uncertain':
+            return 'Verifying bot status';
+        case 'stopped':
+            return 'Stopped';
         case 'stopping':
             return 'Stopping';
         default:
@@ -185,6 +195,38 @@ async function startCall(): Promise<void> {
     }
 }
 
+async function activateTeams(command: 'start_teams_call' | 'resume_teams_call', args: Record<string, string | number>) {
+    if (busy.value !== null || recordingId.value !== null) return;
+    error.value = '';
+    busy.value = 'start';
+    coachStatus.value = '';
+    teamsStatus.value = { state: 'connecting' };
+    resetCapture('idle');
+    try {
+        const conversation = await invoke<Conversation>(command, { ...args, templateId: liveTemplate.value || null });
+        activeTemplate.value = liveTemplate.value;
+        conversations.value = [conversation, ...conversations.value.filter(current => current.id !== conversation.id)];
+        selectedId.value = conversation.id;
+        recordingId.value = earlyEnded.delete(conversation.id) ? null : conversation.id;
+        meetingView.value = 'transcript';
+        appPage.value = 'calls';
+        await Promise.all([loadTurns(conversation.id), loadHistory()]);
+    } catch (cause) {
+        teamsStatus.value = { state: 'error', message: errorMessage(cause) };
+        error.value = errorMessage(cause);
+    } finally {
+        busy.value = null;
+    }
+}
+
+function startTeams(meetingUrl: string) {
+    return activateTeams('start_teams_call', { meetingUrl });
+}
+
+function resumeTeams(conversationId: number) {
+    return activateTeams('resume_teams_call', { conversationId });
+}
+
 async function stopCall(): Promise<void> {
     const conversationId = recordingId.value;
     if (busy.value !== null || conversationId === null) return;
@@ -222,6 +264,10 @@ onMounted(async () => {
         disposers.push(onTurn);
 
         const onStatus = await listen<StatusEvent>('desktop-status', ({ payload }) => {
+            if (payload.source === 'teams') {
+                teamsStatus.value = { state: payload.state, message: payload.message };
+                return;
+            }
             if (payload.source === 'coach') {
                 coachStatus.value = payload.message ?? '';
                 return;
@@ -237,6 +283,21 @@ onMounted(async () => {
             return;
         }
         disposers.push(onStatus);
+
+        const onEnded = await listen<{ conversation_id: number }>('desktop-call-ended', ({ payload }) => {
+            const id = payload.conversation_id;
+            if (id !== recordingId.value) {
+                if (busy.value === 'start') earlyEnded.add(id);
+                return;
+            }
+            recordingId.value = null;
+            void Promise.all([loadTurns(id), loadHistory()]).catch(cause => { error.value = errorMessage(cause); });
+        });
+        if (!mounted) {
+            onEnded();
+            return;
+        }
+        disposers.push(onEnded);
 
         await Promise.all([loadHistory(), loadTemplates()]);
     } catch (cause) {
@@ -259,12 +320,13 @@ onUnmounted(() => {
                 <span class="brand">Clueless</span>
                 <nav aria-label="Clueless">
                     <button type="button" :aria-current="appPage === 'calls' ? 'page' : undefined" @click="appPage = 'calls'">Calls</button>
+                    <button type="button" :aria-current="appPage === 'teams' ? 'page' : undefined" @click="appPage = 'teams'">Teams</button>
                     <button type="button" :aria-current="appPage === 'templates' ? 'page' : undefined" @click="appPage = 'templates'">Templates</button>
                     <button type="button" :aria-current="appPage === 'variables' ? 'page' : undefined" @click="appPage = 'variables'">Variables</button>
                     <button type="button" :aria-current="appPage === 'settings' ? 'page' : undefined" @click="appPage = 'settings'">Settings</button>
                 </nav>
             </div>
-            <div v-show="appPage === 'calls' || recordingId !== null" class="call-actions">
+            <div v-show="appPage === 'calls' || appPage === 'teams' || recordingId !== null" class="call-actions">
                 <label v-if="recordingId === null" class="template-choice">
                     Live coaching
                     <select v-model="liveTemplate" :disabled="busy !== null">
@@ -277,19 +339,24 @@ onUnmounted(() => {
                     {{ recordingLabel }}
                 </span>
                 <button
-                    v-if="recordingId === null"
+                    v-if="recordingId === null && appPage === 'calls'"
                     class="action primary"
                     :disabled="busy !== null || loadingHistory"
                     @click="startCall"
                 >
                     Start call
                 </button>
-                <button v-else class="action danger" :disabled="busy !== null" @click="stopCall">Stop call</button>
+                <button v-else-if="recordingId !== null" class="action danger" :disabled="busy !== null" @click="stopCall">Stop call</button>
             </div>
         </header>
 
         <div v-if="error" class="error" role="alert">{{ error }}</div>
 
+        <div v-if="appPage === 'teams'" class="management-page">
+            <TeamsPanel :recording="recordingId !== null" :busy="busy !== null"
+                :resume-conversation-id="selected?.is_teams ? selected.id : null"
+                :status="teamsStatus" @start="startTeams" @resume="resumeTeams" />
+        </div>
         <div v-if="appPage === 'settings'" class="management-page"><Settings /></div>
         <div v-if="appPage === 'templates'" class="management-page"><TemplatesPanel @changed="loadTemplates" /></div>
         <div v-if="appPage === 'variables'" class="management-page"><VariablesPanel /></div>
@@ -316,7 +383,19 @@ onUnmounted(() => {
             </aside>
 
             <main class="main">
-                <section class="sources" aria-label="Capture sources">
+                <section v-if="isTeamsRecording || selected?.is_teams" class="sources" aria-label="Capture sources">
+                    <div class="source system">
+                        <div class="source-row">
+                            <span class="source-title">Teams bot</span>
+                            <span class="source-state" role="status">{{ statusLabel(teamsStatus) }}</span>
+                        </div>
+                        <p v-if="teamsStatus.message" class="source-message">{{ teamsStatus.message }}</p>
+                    </div>
+                    <div v-if="!recordingId && selected?.is_teams" class="source">
+                        <button class="secondary" type="button" @click="appPage = 'teams'">Reconnect Teams capture</button>
+                    </div>
+                </section>
+                <section v-else class="sources" aria-label="Capture sources">
                     <div v-for="source in sources" :key="source" class="source" :class="source">
                         <div class="source-row">
                             <span class="source-title">{{ sourceName[source] }}</span>

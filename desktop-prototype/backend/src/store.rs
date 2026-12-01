@@ -12,15 +12,17 @@ pub struct Conversation {
     pub created_at: String,
     pub status: String,
     pub title: Option<String>,
+    pub is_teams: bool,
 }
 
 impl Conversation {
-    fn from_row(row: SqliteRow) -> laravel::Result<Self> {
+    pub(crate) fn from_row(row: SqliteRow) -> laravel::Result<Self> {
         Ok(Self {
             id: row.try_get("id")?,
             created_at: row.try_get("created_at")?,
             status: row.try_get("status")?,
             title: row.try_get("title")?,
+            is_teams: row.try_get("is_teams")?,
         })
     }
 }
@@ -70,7 +72,7 @@ pub async fn create_conversation(store: &Store) -> laravel::Result<Conversation>
     // Complete the write and commit before a caller can use the conversation ID.
     let mut tx = store.begin().await?;
     let row = tx
-        .query("INSERT INTO conversations (status) VALUES ('recording') RETURNING id, created_at, status, title")
+        .query("INSERT INTO conversations (status) VALUES ('recording') RETURNING id, created_at, status, title, 0 AS is_teams")
         .select_one()
         .await?
         .ok_or_else(|| std::io::Error::other("conversation insert did not return a row"))?;
@@ -81,7 +83,9 @@ pub async fn create_conversation(store: &Store) -> laravel::Result<Conversation>
 
 pub async fn conversations(store: &Store) -> laravel::Result<Vec<Conversation>> {
     store
-        .query("SELECT id, created_at, status, title FROM conversations ORDER BY created_at DESC, id DESC")
+        .query("SELECT id, created_at, status, title,
+            EXISTS(SELECT 1 FROM teams_capture_links WHERE conversation_id = conversations.id) AS is_teams
+            FROM conversations ORDER BY created_at DESC, id DESC")
         .select()
         .await?
         .into_iter()
@@ -127,18 +131,23 @@ pub async fn append_turn(
     source: &str,
     item_id: &str,
     text: &str,
+    speaker: Option<&str>,
+    participant_id: Option<&str>,
 ) -> laravel::Result<Option<(Turn, bool)>> {
     let mut tx = store.begin().await?;
     let inserted = tx
         .query(
-            "INSERT INTO transcript_turns (conversation_id, source, item_id, text)
-             SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?)
+            "INSERT INTO transcript_turns (conversation_id, source, item_id, text, speaker, participant_id, provider)
+             SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?)
              ON CONFLICT (conversation_id, source, item_id) DO NOTHING",
         )
         .bind(conversation_id)
         .bind(source.to_owned())
         .bind(item_id.to_owned())
         .bind(text.to_owned())
+        .bind(speaker.map(str::to_owned))
+        .bind(participant_id.map(str::to_owned))
+        .bind(item_id.starts_with("hosted:").then_some("teams"))
         .bind(conversation_id)
         .statement()
         .await?;

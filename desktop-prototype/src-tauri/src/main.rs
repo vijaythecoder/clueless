@@ -2,6 +2,7 @@ mod backend;
 mod coach;
 mod history;
 mod settings;
+mod teams;
 mod templates;
 mod transcribe;
 mod variables;
@@ -110,17 +111,6 @@ async fn start_call(
         return Err("A recording is already running".into());
     }
     let key = openai_api_key().await?;
-    let coaching = if let Some(id) = template_id {
-        match coach::preset(&state.backend.api, &id).await {
-            Ok(preset) => Some(preset),
-            Err(error) => {
-                show_status(&app, "coach", "warning", Some(error));
-                None
-            }
-        }
-    } else {
-        None
-    };
     let helper = sibling("clueless-audio").map_err(|_| "Couldn't locate the audio helper")?;
     if !helper.is_file() {
         return Err("The macOS audio helper is missing from this build".into());
@@ -129,28 +119,7 @@ async fn start_call(
     let (stop, stopped) = oneshot::channel();
     let api = state.backend.api.clone();
     let id = conversation.id;
-    let coach_updates = coaching.map(|preset| {
-        let (updates, reader) = watch::channel(());
-        let record_usage = api.clone();
-        let template_id = preset.id.clone();
-        tokio::spawn(async move {
-            let _: Result<serde_json::Value, String> = record_usage
-                .local_action(
-                    "templates",
-                    &serde_json::json!({"action":"use","id":template_id}),
-                )
-                .await;
-        });
-        tokio::spawn(coach::run(
-            app.clone(),
-            api.clone(),
-            id,
-            preset,
-            key.clone(),
-            reader,
-        ));
-        updates
-    });
+    let coach_updates = configured_coaching(&app, &api, id, template_id).await;
     let task = tokio::spawn(async move {
         let config = Capture {
             app,
@@ -168,6 +137,47 @@ async fn start_call(
     });
     *active = Some(Call { stop, task });
     Ok(conversation)
+}
+
+async fn configured_coaching(
+    app: &AppHandle,
+    api: &Api,
+    id: i64,
+    template_id: Option<String>,
+) -> Option<watch::Sender<()>> {
+    let template_id = template_id?;
+    let config = async {
+        let preset = coach::preset(api, &template_id).await?;
+        let key = openai_api_key().await?;
+        Ok::<_, String>((preset, key))
+    }
+    .await;
+    let (preset, key) = match config {
+        Ok(config) => config,
+        Err(error) => {
+            show_status(app, "coach", "warning", Some(error));
+            return None;
+        }
+    };
+    let (updates, reader) = watch::channel(());
+    let record_usage = api.clone();
+    tokio::spawn(async move {
+        let _: Result<serde_json::Value, String> = record_usage
+            .local_action(
+                "templates",
+                &serde_json::json!({"action":"use","id":template_id}),
+            )
+            .await;
+    });
+    tokio::spawn(coach::run(
+        app.clone(),
+        api.clone(),
+        id,
+        preset,
+        key,
+        reader,
+    ));
+    Some(updates)
 }
 
 #[tauri::command]
@@ -337,6 +347,10 @@ fn main() {
             settings::openai_key_status,
             settings::save_openai_key,
             settings::remove_openai_key,
+            teams::teams_connection,
+            teams::save_teams_connection,
+            teams::start_teams_call,
+            teams::resume_teams_call,
             start_call,
             stop_call
         ])
