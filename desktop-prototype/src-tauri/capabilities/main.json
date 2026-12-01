@@ -3,5 +3,5 @@
   "identifier": "main",
   "description": "Clueless prototype window can observe transcript and status events",
   "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-set-theme"]
 }

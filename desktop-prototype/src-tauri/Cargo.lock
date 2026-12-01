@@ -350,6 +350,7 @@ dependencies = [
  "futures-util",
  "reqwest",
  "rustls",
+ "security-framework",
  "serde",
  "serde_json",
  "tauri",

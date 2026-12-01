@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import CoachPanel from './CoachPanel.vue';
+import Settings from './Settings.vue';
 
 type Source = 'mic' | 'system';
 
@@ -51,6 +52,7 @@ const captureStatus = ref<Record<Source, CaptureStatus>>({
     system: { state: 'idle' },
 });
 const transcript = ref<HTMLElement>();
+const appPage = ref<'calls' | 'settings'>('calls');
 const meetingView = ref<'transcript' | 'coach'>('transcript');
 const liveTemplate = ref('');
 const activeTemplate = ref('');
@@ -236,8 +238,14 @@ onUnmounted(() => {
 <template>
     <div class="app">
         <header class="topbar">
-            <span class="brand">Clueless</span>
-            <div class="call-actions">
+            <div class="app-nav">
+                <span class="brand">Clueless</span>
+                <nav aria-label="Clueless">
+                    <button type="button" :aria-current="appPage === 'calls' ? 'page' : undefined" @click="appPage = 'calls'">Calls</button>
+                    <button type="button" :aria-current="appPage === 'settings' ? 'page' : undefined" @click="appPage = 'settings'">Settings</button>
+                </nav>
+            </div>
+            <div v-show="appPage === 'calls' || recordingId !== null" class="call-actions">
                 <label v-if="recordingId === null" class="template-choice">
                     Live coaching
                     <select v-model="liveTemplate" :disabled="busy !== null">
@@ -263,7 +271,8 @@ onUnmounted(() => {
 
         <div v-if="error" class="error" role="alert">{{ error }}</div>
 
-        <div class="workspace">
+        <div v-if="appPage === 'settings'" class="management-page"><Settings /></div>
+        <div v-show="appPage === 'calls'" class="workspace">
             <aside class="history" aria-labelledby="history-title">
                 <h2 id="history-title">History</h2>
                 <p v-if="loadingHistory" class="history-empty">Loading calls…</p>

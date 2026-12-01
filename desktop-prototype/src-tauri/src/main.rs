@@ -1,5 +1,6 @@
 mod backend;
 mod coach;
+mod settings;
 mod transcribe;
 
 use std::{
@@ -93,12 +94,7 @@ async fn list_turns(conversation_id: i64, state: State<'_, Desktop>) -> Result<V
     state.backend.api.list_turns(conversation_id).await
 }
 
-async fn openai_api_key() -> Result<String, String> {
-    std::env::var("OPENAI_API_KEY")
-        .ok()
-        .filter(|key| !key.trim().is_empty())
-        .ok_or_else(|| "Launch Clueless with OPENAI_API_KEY to start a call".to_owned())
-}
+use settings::openai_api_key;
 
 #[tauri::command]
 async fn start_call(
@@ -312,6 +308,9 @@ fn main() {
             list_turns,
             coach::list_coach_runs,
             coach::analyze_conversation,
+            settings::openai_key_status,
+            settings::save_openai_key,
+            settings::remove_openai_key,
             start_call,
             stop_call
         ])

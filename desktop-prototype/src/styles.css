@@ -140,3 +140,9 @@ button:disabled { opacity: 0.6; cursor: default; }
 .meeting-tabs button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 .template-choice { display: grid; gap: 3px; color: var(--muted); font-size: 11px; }
 .template-choice select { background: var(--surface); color: inherit; border: 1px solid var(--border); border-radius: 6px; padding: 4px 7px; }
+
+.app-nav, .app-nav nav { display: flex; align-items: center; gap: 8px; }
+.app-nav { gap: 18px; }
+.app-nav button { padding: 5px 6px; background: transparent; border: 0; color: var(--muted); border-radius: 4px; cursor: pointer; }
+.app-nav button[aria-current="page"] { color: var(--accent); font-weight: 650; }
+.management-page { grid-row: 3; overflow: auto; padding: 24px; }
