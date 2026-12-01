@@ -16,6 +16,7 @@ pub struct Conversation {
     pub id: i64,
     pub created_at: String,
     pub status: String,
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -24,6 +25,8 @@ pub struct Turn {
     pub source: String,
     pub item_id: String,
     pub text: String,
+    pub speaker: Option<String>,
+    pub spoken_at: Option<String>,
 }
 
 pub struct Backend {
@@ -142,6 +145,25 @@ impl Drop for Backend {
 }
 
 impl Api {
+    pub async fn resource<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<T, String> {
+        let mut request = self.http.request(
+            method,
+            format!("{}/{}", self.base, path.trim_start_matches('/')),
+        );
+        if path == "/history/import" {
+            request = request.timeout(Duration::from_secs(120));
+        }
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        self.request(request).await
+    }
+
     pub async fn local_action<T: DeserializeOwned>(
         &self,
         resource: &str,

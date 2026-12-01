@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import CoachPanel from './CoachPanel.vue';
+import HistoryDetails from './HistoryDetails.vue';
 import Settings from './Settings.vue';
 import TemplatesPanel from './TemplatesPanel.vue';
 import VariablesPanel from './VariablesPanel.vue';
@@ -12,6 +13,7 @@ type Source = 'mic' | 'system';
 interface Conversation {
     id: number;
     created_at: string;
+    title?: string | null;
     status: 'recording' | 'completed' | 'interrupted';
 }
 
@@ -20,6 +22,8 @@ interface Turn {
     source: Source;
     item_id: string;
     text: string;
+    speaker?: string | null;
+    spoken_at?: string | null;
 }
 
 interface TurnEvent {
@@ -55,7 +59,7 @@ const captureStatus = ref<Record<Source, CaptureStatus>>({
 });
 const transcript = ref<HTMLElement>();
 const appPage = ref<'calls' | 'settings' | 'templates' | 'variables'>('calls');
-const meetingView = ref<'transcript' | 'coach'>('transcript');
+const meetingView = ref<'transcript' | 'coach' | 'details'>('transcript');
 const liveTemplate = ref('');
 const activeTemplate = ref('');
 const coachStatus = ref('');
@@ -147,9 +151,15 @@ async function openConversation(conversationId: number): Promise<void> {
 
 async function loadHistory(): Promise<void> {
     const history = await invoke<Conversation[]>('list_conversations');
-    conversations.value = [...history].sort((left, right) => right.id - left.id);
+    conversations.value = history;
     const first = conversations.value[0];
     if (selectedId.value === null && first) await openConversation(first.id);
+}
+
+async function removeFromHistory(id: number) {
+    delete turnsByConversation.value[id];
+    if (selectedId.value === id) selectedId.value = null;
+    await loadHistory();
 }
 
 async function startCall(): Promise<void> {
@@ -296,6 +306,7 @@ onUnmounted(() => {
                             :aria-current="conversation.id === selectedId ? 'true' : undefined"
                             @click="openConversation(conversation.id)"
                         >
+                            <strong v-if="conversation.title">{{ conversation.title }}</strong>
                             <time :datetime="conversation.created_at">{{ displayDate(conversation.created_at) }}</time>
                             <span v-if="conversation.id === recordingId" class="history-state history-live">Recording</span>
                             <span v-else-if="conversation.status === 'interrupted'" class="history-state history-interrupted">Interrupted</span>
@@ -326,7 +337,7 @@ onUnmounted(() => {
 
                 <header class="transcript-heading">
                     <div>
-                        <h1>{{ isRecordingHere ? 'Live transcript' : 'Transcript' }}</h1>
+                        <h1>{{ isRecordingHere ? 'Live transcript' : (selected?.title || 'Transcript') }}</h1>
                         <p v-if="selected">
                             <time :datetime="selected.created_at">{{ displayDate(selected.created_at) }}</time>
                             <span v-if="selected.status === 'interrupted'" class="recovery-note">Interrupted</span>
@@ -340,6 +351,7 @@ onUnmounted(() => {
                 <div class="meeting-tabs" aria-label="Conversation view">
                     <button class="secondary" type="button" :aria-pressed="meetingView === 'transcript'" @click="meetingView = 'transcript'">Transcript</button>
                     <button class="secondary" type="button" :aria-pressed="meetingView === 'coach'" @click="meetingView = 'coach'">Coaching</button>
+                    <button class="secondary" type="button" :aria-pressed="meetingView === 'details'" @click="meetingView = 'details'">Details</button>
                 </div>
                 <p v-if="isRecordingHere && coachStatus" class="source-message" role="status">{{ coachStatus }}</p>
                 <CoachPanel
@@ -351,10 +363,14 @@ onUnmounted(() => {
                     :recording="isRecordingHere"
                     @evidence="showEvidence"
                 />
+                <div v-if="meetingView === 'details'" class="conversation-details">
+                    <HistoryDetails :conversation-id="selectedId" :recording="recordingId !== null"
+                        @changed="loadHistory" @deleted="removeFromHistory" />
+                </div>
                 <section v-show="meetingView === 'transcript'" ref="transcript" class="transcript" aria-label="Saved transcript turns">
                     <ol v-if="visibleTurns.length" class="turn-list" aria-live="polite" aria-relevant="additions">
                         <li v-for="turn in visibleTurns" :id="`turn-${turn.id}`" :key="turn.id" class="turn">
-                            <span class="turn-source" :class="turn.source">{{ sourceName[turn.source] }}</span>
+                            <span class="turn-source" :class="turn.source">{{ turn.speaker || sourceName[turn.source] }}</span>
                             <p>{{ turn.text }}</p>
                         </li>
                     </ol>

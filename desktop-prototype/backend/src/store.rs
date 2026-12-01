@@ -11,6 +11,7 @@ pub struct Conversation {
     pub id: i64,
     pub created_at: String,
     pub status: String,
+    pub title: Option<String>,
 }
 
 impl Conversation {
@@ -19,6 +20,7 @@ impl Conversation {
             id: row.try_get("id")?,
             created_at: row.try_get("created_at")?,
             status: row.try_get("status")?,
+            title: row.try_get("title")?,
         })
     }
 }
@@ -29,6 +31,8 @@ pub struct Turn {
     pub source: String,
     pub item_id: String,
     pub text: String,
+    pub speaker: Option<String>,
+    pub spoken_at: Option<String>,
 }
 
 impl Turn {
@@ -38,6 +42,8 @@ impl Turn {
             source: row.try_get("source")?,
             item_id: row.try_get("item_id")?,
             text: row.try_get("text")?,
+            speaker: row.try_get("speaker")?,
+            spoken_at: row.try_get("spoken_at")?,
         })
     }
 }
@@ -64,7 +70,7 @@ pub async fn create_conversation(store: &Store) -> laravel::Result<Conversation>
     // Complete the write and commit before a caller can use the conversation ID.
     let mut tx = store.begin().await?;
     let row = tx
-        .query("INSERT INTO conversations (status) VALUES ('recording') RETURNING id, created_at, status")
+        .query("INSERT INTO conversations (status) VALUES ('recording') RETURNING id, created_at, status, title")
         .select_one()
         .await?
         .ok_or_else(|| std::io::Error::other("conversation insert did not return a row"))?;
@@ -75,7 +81,7 @@ pub async fn create_conversation(store: &Store) -> laravel::Result<Conversation>
 
 pub async fn conversations(store: &Store) -> laravel::Result<Vec<Conversation>> {
     store
-        .query("SELECT id, created_at, status FROM conversations ORDER BY id DESC")
+        .query("SELECT id, created_at, status, title FROM conversations ORDER BY created_at DESC, id DESC")
         .select()
         .await?
         .into_iter()
@@ -103,7 +109,9 @@ pub async fn finish_conversation(
     };
     let result = store
         .query(
-            "UPDATE conversations SET status = CASE WHEN status = 'recording' THEN ? ELSE status END
+            "UPDATE conversations
+             SET status = CASE WHEN status = 'recording' THEN ? ELSE status END,
+                 ended_at = CASE WHEN status = 'recording' THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE ended_at END
              WHERE id = ?",
         )
         .bind(status)
@@ -136,7 +144,7 @@ pub async fn append_turn(
         .await?;
     let turn = tx
         .query(
-            "SELECT id, source, item_id, text FROM transcript_turns
+            "SELECT id, source, item_id, text, speaker, spoken_at FROM transcript_turns
              WHERE conversation_id = ? AND source = ? AND item_id = ?",
         )
         .bind(conversation_id)
@@ -161,7 +169,7 @@ pub async fn turns(store: &Store, conversation_id: i64) -> laravel::Result<Optio
     }
     let turns = store
         .query(
-            "SELECT id, source, item_id, text FROM transcript_turns
+            "SELECT id, source, item_id, text, speaker, spoken_at FROM transcript_turns
              WHERE conversation_id = ? ORDER BY id",
         )
         .bind(conversation_id)

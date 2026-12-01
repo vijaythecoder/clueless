@@ -1,5 +1,6 @@
 mod backend;
 mod coach;
+mod history;
 mod settings;
 mod templates;
 mod transcribe;
@@ -327,6 +328,10 @@ fn main() {
             list_turns,
             coach::list_coach_runs,
             coach::analyze_conversation,
+            history::conversation_details,
+            history::update_conversation,
+            history::delete_conversation,
+            history::import_legacy_history,
             templates::templates,
             variables::variables,
             settings::openai_key_status,

@@ -146,3 +146,5 @@ button:disabled { opacity: 0.6; cursor: default; }
 .app-nav button { padding: 5px 6px; background: transparent; border: 0; color: var(--muted); border-radius: 4px; cursor: pointer; }
 .app-nav button[aria-current="page"] { color: var(--accent); font-weight: 650; }
 .management-page { grid-row: 3; overflow: auto; padding: 24px; }
+
+.conversation-details { flex: 1; min-height: 0; overflow: auto; }

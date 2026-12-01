@@ -1,4 +1,5 @@
 mod coach;
+mod history;
 mod store;
 mod templates;
 mod variables;
@@ -161,6 +162,7 @@ fn main() -> ExitCode {
                 route.post("/conversations", move |request: Request| {
                     create_conversation(request, new_credentials.clone())
                 });
+                history::routes(route, credentials.clone());
                 let template_credentials = credentials.clone();
                 route.post("/templates", move |request: Request| {
                     templates::handle(request, template_credentials.clone())
