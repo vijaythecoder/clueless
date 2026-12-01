@@ -1,6 +1,6 @@
 # Clueless hosted prototype
 
-Laravel Rust 0.1.4 accepts finalized Teams transcript events from one configured Recall bot. Two scoped viewer tokens can read the same meeting over HTTP or subscribe to its live server-sent events. Postgres stores one row per finalized turn. The application ignores other bot IDs and non-final events.
+Laravel Rust 0.1.4 accepts signed Teams transcript events from Recall. Two scoped viewer tokens can read a preassigned meeting over HTTP or subscribe to its server-sent events. An optional control API can create and stop a Recall bot for a Teams join link. Postgres stores one row per finalized turn.
 
 ## Start locally
 
@@ -14,7 +14,11 @@ Use Rust 1.99+, Python 3.9+ for the smoke test, and a dedicated Postgres databas
 | `HOSTED_RECALL_SECRET` | Recall signing key in `whsec_<base64>` format. Generate a random key for synthetic testing. |
 | `HOSTED_VIEWER_TOKENS` | Two distinct, comma-separated, randomly generated URL-safe tokens, at least 32 characters each |
 | `HOSTED_UNASSIGNED_VIEWER_TOKEN` | Optional third identity without meeting access, used by the smoke test |
-| `HOSTED_APP_URL` | Trusted origin. Defaults to `http://127.0.0.1`. |
+| `HOSTED_APP_URL` | Trusted origin. Defaults to `http://127.0.0.1`. For bot control, use a public HTTPS origin or set a webhook override. |
+| `HOSTED_RECALL_API_KEY` | Recall API key. Set together with the region and control token to enable bot control. |
+| `HOSTED_RECALL_REGION` | Recall workspace region, for example `us-west-2`. |
+| `HOSTED_CONTROL_TOKEN` | Distinct, random URL-safe operator token, 32–512 characters. |
+| `HOSTED_RECALL_WEBHOOK_URL` | Optional public HTTPS callback ending in `/webhooks/recall`; defaults to that path on `HOSTED_APP_URL`. |
 
 Run from the repository root.
 
@@ -37,4 +41,14 @@ The test opens two concurrent connections before it sends any turns. It checks i
 - `GET /meetings/{id}/transcript?after=0` returns an ordered page with `turns` and the next `cursor`. Authenticate with `Authorization: Bearer <token>`.
 - `GET /meetings/{id}/stream?after=0` sends the same turns as SSE `transcript` events. Supply the same authorization header. On reconnect, `Last-Event-ID` takes precedence over `after`.
 
-The prototype uses configured tokens and a preassigned bot ID. The smoke test simulates Recall traffic and runs without provider credentials or paid requests. The stream polls committed rows and uses turn IDs as cursors, so readers can catch up from Postgres after a disconnect.
+The smoke test simulates Recall traffic for the preassigned bot and uses no provider credentials. The stream polls committed rows and uses turn IDs as cursors, so readers can catch up from Postgres after a disconnect. Turns include a nullable provider `participant_id`. Rows saved before that field was added return `null`.
+
+### Optional Teams bot control
+
+You can omit the preassigned meeting and its viewer tokens when only using dynamic control. The Recall signing secret is required in either mode. Configure the bot-status webhook in the Recall dashboard to use the same signed callback as the live transcript webhook for prompt updates when the bot leaves or fails. Status polling uses the provider API as a fallback.
+
+- `POST /captures` with JSON `{"meeting_url":"https://teams.microsoft.com/meet/…"}` returns `{id,status}`.
+- `POST /captures/{id}/stop` requests that the bot leave and returns `{id,status}`.
+- `GET /captures/{id}/turns?after=0` returns `{turns,cursor,status}`.
+
+Authenticate these routes with `Authorization: Bearer <HOSTED_CONTROL_TOKEN>`. A successful start acknowledges the bot reservation and can precede admission to the meeting. A timeout leaves the meeting reserved until the bot can be identified by its provider metadata or a signed webhook. Repeating start for a reserved Teams join path returns the same capture; a bot must reach a confirmed terminal state before that path is available for another bot. The join link and its password are passed to Recall at creation and are not stored in the hosted database.

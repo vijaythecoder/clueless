@@ -1,0 +1,536 @@
+use std::{env, sync::Arc};
+
+use laravel::db::sqlx::{Row, postgres::PgRow};
+use laravel::http::client::{Client, reqwest::Url};
+use laravel::prelude::*;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::{
+    Cursor, Settings, authorization_token, database_error, store, token_digest, valid_token,
+};
+
+pub(crate) struct Control {
+    token: [u8; 32],
+    key: String,
+    endpoint: String,
+    webhook_url: String,
+    client: Client,
+}
+
+impl Control {
+    pub(crate) fn load(app_url: &str) -> Result<Option<Self>, &'static str> {
+        let key = env::var("HOSTED_RECALL_API_KEY").ok();
+        let region = env::var("HOSTED_RECALL_REGION").ok();
+        let token = env::var("HOSTED_CONTROL_TOKEN").ok();
+        match (key, region, token) {
+            (None, None, None) => Ok(None),
+            (Some(key), Some(region), Some(token)) => {
+                if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+                    return Err("HOSTED_RECALL_API_KEY must be a nonempty API key");
+                }
+                if !(2..=40).contains(&region.len())
+                    || !region.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                    })
+                    || region.starts_with('-')
+                    || region.ends_with('-')
+                {
+                    return Err("HOSTED_RECALL_REGION must be a Recall region slug");
+                }
+                if !valid_token(&token) {
+                    return Err(
+                        "HOSTED_CONTROL_TOKEN must be a URL-safe token of 32-512 characters",
+                    );
+                }
+                let raw = env::var("HOSTED_RECALL_WEBHOOK_URL").unwrap_or_else(|_| {
+                    format!("{}/webhooks/recall", app_url.trim_end_matches('/'))
+                });
+                let callback = Url::parse(&raw)
+                    .ok()
+                    .filter(|url| {
+                        url.scheme() == "https"
+                            && url.host_str().is_some()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.fragment().is_none()
+                            && url.query().is_none()
+                            && url.path() == "/webhooks/recall"
+                    })
+                    .ok_or("Configure a public HTTPS /webhooks/recall callback")?;
+
+                Ok(Some(Self {
+                    token: token_digest(&token),
+                    key,
+                    endpoint: format!("https://{region}.recall.ai/api/v1/bot/"),
+                    webhook_url: callback.to_string(),
+                    client: Client::for_provider()
+                        .connect_timeout(4.seconds())
+                        .timeout(10.seconds()),
+                }))
+            }
+            _ => Err(
+                "Set HOSTED_RECALL_API_KEY, HOSTED_RECALL_REGION, and HOSTED_CONTROL_TOKEN together",
+            ),
+        }
+    }
+
+    pub(crate) fn uses_token(&self, token: &[u8; 32]) -> bool {
+        bool::from(self.token.ct_eq(token))
+    }
+
+    fn authorize(&self, request: &Request) -> Result<(), StatusCode> {
+        if authorization_token(request).is_some_and(|received| self.uses_token(&received)) {
+            Ok(())
+        } else {
+            Err(StatusCode::UNAUTHORIZED)
+        }
+    }
+
+    async fn create(&self, meeting_url: &Url, capture: &Capture) -> CreateOutcome {
+        let result = self.client.post(&self.endpoint)
+            .header("Authorization", &self.key)
+            .accept_json()
+            .json(json!({
+                "meeting_url": meeting_url.as_str(),
+                "bot_name": "Clueless Copilot",
+                "metadata": {
+                    "clueless_capture_id": capture.id,
+                    "clueless_idempotency_key": capture.provider_key
+                },
+                "recording_config": {
+                    "transcript": {
+                        "provider": { "recallai_streaming": { "mode": "prioritize_low_latency", "language_code": "en" } },
+                        "diarization": { "use_separate_streams_when_available": true }
+                    },
+                    "realtime_endpoints": [{
+                        "type": "webhook",
+                        "url": self.webhook_url,
+                        "events": ["transcript.data"]
+                    }]
+                }
+            }))
+            .await;
+
+        match result {
+            Ok(response) if response.status().is_success() => response
+                .json::<ProviderBot>()
+                .ok()
+                .filter(|bot| provider_id(&bot.id))
+                .map_or(CreateOutcome::Uncertain, |bot| CreateOutcome::Bound(bot.id)),
+            // These explicit Recall rejections do not create a bot. A deadline, 5xx,
+            // redirect or malformed acknowledgment leaves the reservation in place.
+            Ok(response)
+                if matches!(
+                    response.status().as_u16(),
+                    400 | 401 | 403 | 404 | 422 | 429
+                ) =>
+            {
+                CreateOutcome::Rejected
+            }
+            _ => CreateOutcome::Uncertain,
+        }
+    }
+
+    async fn lookup(&self, capture: &Capture) -> Option<String> {
+        let response = self
+            .client
+            .get(&self.endpoint)
+            .header("Authorization", &self.key)
+            .accept_json()
+            .timeout(3.seconds())
+            .query([("metadata__clueless_idempotency_key", &capture.provider_key)])
+            .ensure_successful()
+            .await
+            .ok()?;
+        let list: ProviderList = response.json().ok()?;
+        if list.next.is_some() {
+            return None;
+        }
+        let mut matches = list.results.into_iter().filter(|bot| {
+            provider_id(&bot.id)
+                && bot
+                    .metadata
+                    .get("clueless_capture_id")
+                    .and_then(|value| value.as_str())
+                    == Some(capture.id.as_str())
+                && bot
+                    .metadata
+                    .get("clueless_idempotency_key")
+                    .and_then(|value| value.as_str())
+                    == Some(capture.provider_key.as_str())
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first.id)
+    }
+
+    async fn terminal_status(&self, bot_id: &str) -> Option<&'static str> {
+        let response = self
+            .client
+            .get(format!("{}{bot_id}/", self.endpoint))
+            .header("Authorization", &self.key)
+            .accept_json()
+            .timeout(3.seconds())
+            .ensure_successful()
+            .await
+            .ok()?;
+        let bot: ProviderBot = response.json().ok()?;
+        if bot.id != bot_id {
+            return None;
+        }
+        terminal_status(bot.status_changes.last()?.code.as_str())
+    }
+
+    async fn leave(&self, bot_id: &str) {
+        // Leaving an already-ended bot is harmless. Only a terminal status proves
+        // the meeting is free for another bot, so the response never releases it.
+        let _ = self
+            .client
+            .post(format!("{}{bot_id}/leave_call/", self.endpoint))
+            .header("Authorization", &self.key)
+            .timeout(4.seconds())
+            .await;
+    }
+}
+
+#[derive(Deserialize)]
+struct ProviderList {
+    results: Vec<ProviderBot>,
+    next: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ProviderBot {
+    id: String,
+    #[serde(default)]
+    metadata: serde_json::Value,
+    #[serde(default)]
+    status_changes: Vec<ProviderStatus>,
+}
+
+#[derive(Deserialize)]
+struct ProviderStatus {
+    code: String,
+}
+
+enum CreateOutcome {
+    Bound(String),
+    Rejected,
+    Uncertain,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartInput {
+    meeting_url: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Capture {
+    pub(crate) id: String,
+    status: String,
+    #[serde(skip)]
+    bot_id: Option<String>,
+    #[serde(skip)]
+    provider_key: String,
+}
+
+impl Capture {
+    fn from_row(row: PgRow) -> laravel::Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            status: row.try_get("status")?,
+            bot_id: row.try_get("bot_id")?,
+            provider_key: row.try_get("provider_key")?,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct CaptureTranscript {
+    turns: Vec<store::Turn>,
+    cursor: i64,
+    status: String,
+}
+
+pub(crate) async fn start(
+    request: Request,
+    settings: Arc<Settings>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let control = settings.control.as_ref().ok_or(StatusCode::NOT_FOUND)?;
+    control.authorize(&request)?;
+    let bytes = request.content().ok_or(StatusCode::BAD_REQUEST)?;
+    if bytes.len() > 16 * 1024 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let input: StartInput = serde_json::from_slice(bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let (meeting_url, key) = meeting_identity(&input.meeting_url)?;
+    let store = store::connection().map_err(database_error)?;
+    let row = store
+        .query(
+            "WITH proposed AS (SELECT gen_random_uuid()::text AS id)
+         INSERT INTO hosted_recall_captures (id, meeting_key, status)
+         SELECT id, $1, 'starting' FROM proposed
+         ON CONFLICT (meeting_key) WHERE status IN ('starting', 'active', 'uncertain', 'stopping')
+         DO UPDATE SET meeting_key = EXCLUDED.meeting_key
+         RETURNING id, status, bot_id, provider_key, id = (SELECT id FROM proposed) AS reserved",
+        )
+        .bind(key.to_vec())
+        .select_one()
+        .await
+        .map_err(database_error)?
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let reserved: bool = row
+        .try_get("reserved")
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let capture = Capture::from_row(row).map_err(database_error)?;
+
+    if reserved {
+        match control.create(&meeting_url, &capture).await {
+            CreateOutcome::Bound(bot) => {
+                if let Some(bound) = bind(&store, &capture.id, &capture.provider_key, &bot)
+                    .await
+                    .map_err(database_error)?
+                    && bound.status == "stopping"
+                {
+                    control.leave(&bot).await;
+                }
+            }
+            CreateOutcome::Rejected => create_problem(&store, &capture.id, true)
+                .await
+                .map_err(database_error)?,
+            CreateOutcome::Uncertain => create_problem(&store, &capture.id, false)
+                .await
+                .map_err(database_error)?,
+        }
+    } else {
+        probe(&store, control, &capture.id)
+            .await
+            .map_err(database_error)?;
+    }
+
+    let current = get(&store, &capture.id)
+        .await
+        .map_err(database_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(([(crate::CACHE_CONTROL, "no-store")], Json(current)))
+}
+
+pub(crate) async fn stop(
+    id: String,
+    request: Request,
+    settings: Arc<Settings>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let control = settings.control.as_ref().ok_or(StatusCode::NOT_FOUND)?;
+    control.authorize(&request)?;
+    let store = store::connection().map_err(database_error)?;
+    store
+        .query(
+            "UPDATE hosted_recall_captures SET status = 'stopping', probed_at = NULL WHERE id = $1
+         AND status IN ('starting', 'active', 'uncertain')",
+        )
+        .bind(id.clone())
+        .statement()
+        .await
+        .map_err(database_error)?;
+    probe(&store, control, &id).await.map_err(database_error)?;
+    let current = get(&store, &id)
+        .await
+        .map_err(database_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(([(crate::CACHE_CONTROL, "no-store")], Json(current)))
+}
+
+pub(crate) async fn turns(
+    id: String,
+    cursor: Cursor,
+    request: Request,
+    settings: Arc<Settings>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let control = settings.control.as_ref().ok_or(StatusCode::NOT_FOUND)?;
+    control.authorize(&request)?;
+    let after = cursor.value(None)?;
+    let store = store::connection().map_err(database_error)?;
+    probe(&store, control, &id).await.map_err(database_error)?;
+    let capture = get(&store, &id)
+        .await
+        .map_err(database_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let turns = store::page(&store, &id, after)
+        .await
+        .map_err(database_error)?;
+    let cursor = turns.last().map_or(after, |turn| turn.id);
+    Ok((
+        [(crate::CACHE_CONTROL, "no-store")],
+        Json(CaptureTranscript {
+            turns,
+            cursor,
+            status: capture.status,
+        }),
+    ))
+}
+
+async fn get(store: &store::TranscriptStore, id: &str) -> laravel::Result<Option<Capture>> {
+    store
+        .query("SELECT id, status, bot_id, provider_key FROM hosted_recall_captures WHERE id = $1")
+        .bind(id.to_owned())
+        .select_one()
+        .await?
+        .map(Capture::from_row)
+        .transpose()
+}
+
+async fn bind(
+    store: &store::TranscriptStore,
+    id: &str,
+    claim: &str,
+    bot: &str,
+) -> laravel::Result<Option<Capture>> {
+    store
+        .query(
+            "UPDATE hosted_recall_captures SET bot_id = $3,
+         status = CASE WHEN status IN ('starting', 'uncertain') THEN 'active' ELSE status END
+         WHERE id = $1 AND provider_key = $2 AND (bot_id IS NULL OR bot_id = $3)
+           AND status IN ('starting', 'active', 'uncertain', 'stopping')
+         RETURNING id, status, bot_id, provider_key",
+        )
+        .bind(id.to_owned())
+        .bind(claim.to_owned())
+        .bind(bot.to_owned())
+        .select_one()
+        .await?
+        .map(Capture::from_row)
+        .transpose()
+}
+
+async fn create_problem(
+    store: &store::TranscriptStore,
+    id: &str,
+    definitive: bool,
+) -> laravel::Result<()> {
+    store
+        .query(
+            "UPDATE hosted_recall_captures SET status = CASE WHEN $2 THEN 'failed'
+         WHEN status = 'starting' THEN 'uncertain' ELSE status END
+         WHERE id = $1 AND bot_id IS NULL AND status IN ('starting', 'stopping', 'uncertain')",
+        )
+        .bind(id.to_owned())
+        .bind(definitive)
+        .statement()
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn resolve_bot(
+    store: &store::TranscriptStore,
+    bot: &str,
+    hint: Option<(&str, &str)>,
+) -> laravel::Result<Option<String>> {
+    if !provider_id(bot) {
+        return Ok(None);
+    }
+    if let Some(row) = store
+        .query("SELECT id FROM hosted_recall_captures WHERE bot_id = $1")
+        .bind(bot.to_owned())
+        .select_one()
+        .await?
+    {
+        return Ok(Some(row.try_get("id")?));
+    }
+    if let Some((id, claim)) = hint.filter(|(id, claim)| provider_id(id) && provider_id(claim)) {
+        return Ok(bind(store, id, claim, bot).await?.map(|capture| capture.id));
+    }
+    Ok(None)
+}
+
+pub(crate) async fn finish(
+    store: &store::TranscriptStore,
+    id: &str,
+    state: &'static str,
+) -> laravel::Result<()> {
+    store
+        .query(
+            "UPDATE hosted_recall_captures SET status = $2 WHERE id = $1 AND bot_id IS NOT NULL
+         AND status NOT IN ('stopped', 'failed')",
+        )
+        .bind(id.to_owned())
+        .bind(state)
+        .statement()
+        .await?;
+    Ok(())
+}
+
+async fn probe(store: &store::TranscriptStore, control: &Control, id: &str) -> laravel::Result<()> {
+    let row = store.query(
+        "UPDATE hosted_recall_captures SET probed_at = clock_timestamp(),
+         status = CASE WHEN status = 'starting' AND created_at < clock_timestamp() - INTERVAL '20 seconds'
+                       THEN 'uncertain' ELSE status END
+         WHERE id = $1 AND status IN ('starting', 'active', 'uncertain', 'stopping')
+           AND (probed_at IS NULL OR probed_at < clock_timestamp() - INTERVAL '10 seconds')
+         RETURNING id, status, bot_id, provider_key",
+    ).bind(id.to_owned()).select_one().await?;
+    let Some(capture) = row.map(Capture::from_row).transpose()? else {
+        return Ok(());
+    };
+    if let Some(bot) = &capture.bot_id {
+        if let Some(terminal) = control.terminal_status(bot).await {
+            finish(store, id, terminal).await?;
+        } else if capture.status == "stopping" {
+            control.leave(bot).await;
+        }
+    } else if let Some(bot) = control.lookup(&capture).await
+        && let Some(bound) = bind(store, id, &capture.provider_key, &bot).await?
+        && bound.status == "stopping"
+    {
+        control.leave(&bot).await;
+    }
+    Ok(())
+}
+
+pub(crate) fn terminal_status(code: &str) -> Option<&'static str> {
+    match code {
+        "call_ended" | "done" => Some("stopped"),
+        "fatal" => Some("failed"),
+        _ => None,
+    }
+}
+
+fn provider_id(value: &str) -> bool {
+    value.len() == 36
+        && value.as_bytes().iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn meeting_identity(raw: &str) -> Result<(Url, [u8; 32]), StatusCode> {
+    if raw.is_empty() || raw.len() > 8 * 1024 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut url = Url::parse(raw).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let host = match url.host_str() {
+        Some("teams.microsoft.com" | "teams.cloud.microsoft") => "teams.microsoft.com",
+        Some("teams.microsoft.us") => "teams.microsoft.us",
+        Some("teams.live.com") => "teams.live.com",
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    let path = url.path().trim_end_matches('/');
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !(path.starts_with("/meet/") || path.starts_with("/l/meetup-join/"))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    // Queries can differ between invitees and may contain credentials. Forward
+    // the supplied URL to Recall but reserve by the stable Teams join path.
+    let key = Sha256::digest(format!("{host}{path}").as_bytes()).into();
+    url.set_fragment(None);
+    Ok((url, key))
+}

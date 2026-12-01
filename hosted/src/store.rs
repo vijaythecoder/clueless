@@ -13,6 +13,7 @@ pub const PAGE_SIZE: usize = 100;
 pub struct Turn {
     pub id: i64,
     pub participant: String,
+    pub participant_id: Option<i64>,
     pub text: String,
 }
 
@@ -55,13 +56,14 @@ pub async fn ingest(
         .await?;
     if delivery.rows_affected() == 1 {
         tx.query(
-            "INSERT INTO transcript_turns (meeting_id, utterance_key, participant, text)
-             VALUES ($1, $2, $3, $4) ON CONFLICT (meeting_id, utterance_key) DO NOTHING",
+            "INSERT INTO transcript_turns (meeting_id, utterance_key, participant, text, participant_id)
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (meeting_id, utterance_key) DO NOTHING",
         )
         .bind(meeting_id.to_owned())
         .bind(turn.utterance_key.to_vec())
         .bind(turn.participant)
         .bind(turn.text)
+        .bind(turn.participant_id)
         .statement()
         .await?;
     }
@@ -76,7 +78,7 @@ pub async fn page(
 ) -> laravel::Result<Vec<Turn>> {
     let rows = store
         .query(
-            "SELECT id, participant, text FROM transcript_turns
+            "SELECT id, participant, text, participant_id FROM transcript_turns
              WHERE meeting_id = $1 AND id > $2 ORDER BY id LIMIT $3",
         )
         .bind(meeting_id.to_owned())
@@ -90,6 +92,7 @@ pub async fn page(
             Ok(Turn {
                 id: row.try_get("id")?,
                 participant: row.try_get("participant")?,
+                participant_id: row.try_get("participant_id")?,
                 text: row.try_get("text")?,
             })
         })

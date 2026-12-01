@@ -1,3 +1,4 @@
+mod captures;
 mod recall;
 mod store;
 
@@ -13,50 +14,91 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 struct Settings {
+    preassigned: Option<Preassigned>,
+    signing_key: Vec<u8>,
+    control: Option<captures::Control>,
+}
+
+struct Preassigned {
     meeting_id: String,
     bot_id: String,
-    signing_key: Vec<u8>,
     viewers: [[u8; 32]; 2],
     unassigned_viewer: Option<[u8; 32]>,
 }
 
 impl Settings {
-    fn load() -> Result<Self, &'static str> {
-        let meeting_id = required("HOSTED_MEETING_ID")?;
-        let bot_id = required("HOSTED_RECALL_BOT_ID")?;
+    fn load(app_url: &str) -> Result<Self, &'static str> {
         let signing_key = recall::decode_secret(&required("HOSTED_RECALL_SECRET")?)
             .ok_or("HOSTED_RECALL_SECRET must be a whsec_ base64 signing key")?;
-        let tokens = required("HOSTED_VIEWER_TOKENS")?;
+        let control = captures::Control::load(app_url)?;
+        let preassigned = Preassigned::load()?;
+        if preassigned.is_none() && control.is_none() {
+            return Err("Configure a preassigned meeting or dynamic Recall control");
+        }
+        if let (Some(preassigned), Some(control)) = (&preassigned, &control)
+            && (preassigned
+                .viewers
+                .iter()
+                .any(|token| control.uses_token(token))
+                || preassigned
+                    .unassigned_viewer
+                    .is_some_and(|token| control.uses_token(&token)))
+        {
+            return Err("HOSTED_CONTROL_TOKEN must be distinct from the viewer tokens");
+        }
+        Ok(Self {
+            preassigned,
+            signing_key,
+            control,
+        })
+    }
+
+    fn authorize(&self, request: &Request, meeting_id: &str) -> Result<(), StatusCode> {
+        self.preassigned
+            .as_ref()
+            .ok_or(StatusCode::NOT_FOUND)?
+            .authorize(request, meeting_id)
+    }
+}
+
+impl Preassigned {
+    fn load() -> Result<Option<Self>, &'static str> {
+        let meeting_id = env::var("HOSTED_MEETING_ID").ok();
+        let bot_id = env::var("HOSTED_RECALL_BOT_ID").ok();
+        let tokens = env::var("HOSTED_VIEWER_TOKENS").ok();
+        let other = env::var("HOSTED_UNASSIGNED_VIEWER_TOKEN").ok();
+        if meeting_id.is_none() && bot_id.is_none() && tokens.is_none() && other.is_none() {
+            return Ok(None);
+        }
+        let meeting_id = meeting_id
+            .filter(|id| !id.is_empty())
+            .ok_or("HOSTED_MEETING_ID")?;
+        let bot_id = bot_id
+            .filter(|id| !id.is_empty())
+            .ok_or("HOSTED_RECALL_BOT_ID")?;
+        let tokens = tokens.ok_or("HOSTED_VIEWER_TOKENS")?;
         let (first, second) = tokens
             .split_once(',')
             .filter(|(first, second)| valid_token(first) && valid_token(second) && first != second)
             .ok_or(
                 "HOSTED_VIEWER_TOKENS must contain two distinct tokens of 32 or more characters",
             )?;
-        let other = env::var("HOSTED_UNASSIGNED_VIEWER_TOKEN").ok();
         if other
             .as_deref()
             .is_some_and(|token| !valid_token(token) || [first, second].contains(&token))
         {
             return Err("HOSTED_UNASSIGNED_VIEWER_TOKEN must be a distinct token");
         }
-        Ok(Self {
+        Ok(Some(Self {
             meeting_id,
             bot_id,
-            signing_key,
             viewers: [token_digest(first), token_digest(second)],
             unassigned_viewer: other.as_deref().map(token_digest),
-        })
+        }))
     }
 
     fn authorize(&self, request: &Request, meeting_id: &str) -> Result<(), StatusCode> {
-        let token = request
-            .header("authorization")
-            .and_then(|header| header.split_once(' '))
-            .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && valid_token(token))
-            .map(|(_, token)| token_digest(token))
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-
+        let token = authorization_token(request).ok_or(StatusCode::UNAUTHORIZED)?;
         if bool::from(token.ct_eq(&self.viewers[0]) | token.ct_eq(&self.viewers[1])) {
             return if meeting_id == self.meeting_id {
                 Ok(())
@@ -72,6 +114,14 @@ impl Settings {
         }
         Err(StatusCode::UNAUTHORIZED)
     }
+}
+
+fn authorization_token(request: &Request) -> Option<[u8; 32]> {
+    request
+        .header("authorization")
+        .and_then(|header| header.split_once(' '))
+        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && valid_token(token))
+        .map(|(_, token)| token_digest(token))
 }
 
 fn valid_token(token: &str) -> bool {
@@ -93,7 +143,8 @@ fn required(name: &'static str) -> Result<String, &'static str> {
 }
 
 fn main() -> ExitCode {
-    let settings = match Settings::load() {
+    let app_url = env::var("HOSTED_APP_URL").unwrap_or_else(|_| "http://127.0.0.1".to_owned());
+    let settings = match Settings::load(&app_url) {
         Ok(settings) => Arc::new(settings),
         Err(error) => {
             eprintln!("Invalid or missing prototype configuration: {error}");
@@ -108,7 +159,6 @@ fn main() -> ExitCode {
         eprintln!("HOSTED_DATABASE_URL must point to a Postgres database");
         return ExitCode::FAILURE;
     }
-    let app_url = env::var("HOSTED_APP_URL").unwrap_or_else(|_| "http://127.0.0.1".to_owned());
 
     Application::configure()
         .replace_env(Env::from_iter([
@@ -130,6 +180,26 @@ fn main() -> ExitCode {
                 route.post("/webhooks/recall", move |request: Request| {
                     webhook(request, webhook_settings.clone())
                 });
+                let start_settings = settings.clone();
+                route.post("/captures", move |request: Request| {
+                    captures::start(request, start_settings.clone())
+                });
+                let stop_settings = settings.clone();
+                route.post(
+                    "/captures/{id}/stop",
+                    move |Params(id): Params<String>, request: Request| {
+                        captures::stop(id, request, stop_settings.clone())
+                    },
+                );
+                let turns_settings = settings.clone();
+                route.get(
+                    "/captures/{id}/turns",
+                    move |Params(id): Params<String>,
+                          Query(cursor): Query<Cursor>,
+                          request: Request| {
+                        captures::turns(id, cursor, request, turns_settings.clone())
+                    },
+                );
                 let transcript_settings = settings.clone();
                 route.get(
                     "/meetings/{meeting}/transcript",
@@ -179,21 +249,44 @@ struct Transcript {
 
 async fn webhook(request: Request, settings: Arc<Settings>) -> Result<StatusCode, StatusCode> {
     let (delivery, body) = recall::verified_body(&request, &settings.signing_key)?;
-    let Some(turn) = recall::final_turn(body, &settings.bot_id)? else {
+    let Some(event) = recall::event(body)? else {
         return Ok(StatusCode::NO_CONTENT);
     };
     let store = store::connection().map_err(database_error)?;
-    let bound = store::ingest(
-        &store,
-        &settings.meeting_id,
-        &settings.bot_id,
-        delivery,
-        turn,
-    )
-    .await
-    .map_err(database_error)?;
-    if !bound {
-        return Err(StatusCode::CONFLICT);
+    let meeting = if let Some(setup) = &settings.preassigned
+        && setup.bot_id == event.bot.id
+    {
+        if !matches!(&event.action, recall::Action::Turn(_)) {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        setup.meeting_id.clone()
+    } else if settings.control.is_some() {
+        let Some(id) = captures::resolve_bot(&store, &event.bot.id, event.bot.capture_hint())
+            .await
+            .map_err(database_error)?
+        else {
+            return Ok(StatusCode::NO_CONTENT);
+        };
+        id
+    } else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+
+    match event.action {
+        recall::Action::Turn(turn) => {
+            let bound = store::ingest(&store, &meeting, &event.bot.id, delivery, turn)
+                .await
+                .map_err(database_error)?;
+            if !bound {
+                return Err(StatusCode::CONFLICT);
+            }
+        }
+        recall::Action::Ended(status) => {
+            captures::finish(&store, &meeting, status)
+                .await
+                .map_err(database_error)?;
+        }
+        recall::Action::Observed => {}
     }
     Ok(StatusCode::NO_CONTENT)
 }

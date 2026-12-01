@@ -64,8 +64,23 @@ struct FinalData {
 }
 
 #[derive(Deserialize)]
-struct Bot {
-    id: String,
+pub struct Bot {
+    pub id: String,
+    #[serde(default)]
+    metadata: serde_json::Value,
+}
+
+impl Bot {
+    pub fn capture_hint(&self) -> Option<(&str, &str)> {
+        let id = self.metadata.get("clueless_capture_id")?.as_str()?;
+        let claim = self.metadata.get("clueless_idempotency_key")?.as_str()?;
+        Some((id, claim))
+    }
+}
+
+#[derive(Deserialize)]
+struct BotEvent {
+    bot: Bot,
 }
 
 #[derive(Deserialize)]
@@ -94,20 +109,34 @@ struct Timestamp {
 
 pub struct FinalTurn {
     pub utterance_key: [u8; 32],
+    pub participant_id: i64,
     pub participant: String,
     pub text: String,
 }
 
-pub fn final_turn(body: &[u8], bot_id: &str) -> Result<Option<FinalTurn>, StatusCode> {
+pub enum Action {
+    Turn(FinalTurn),
+    Ended(&'static str),
+    Observed,
+}
+
+pub struct ProviderEvent {
+    pub bot: Bot,
+    pub action: Action,
+}
+
+pub fn event(body: &[u8]) -> Result<Option<ProviderEvent>, StatusCode> {
     let malformed = StatusCode::UNPROCESSABLE_ENTITY;
     let envelope: Envelope = serde_json::from_slice(body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if let Some(code) = envelope.event.strip_prefix("bot.") {
+        let BotEvent { bot } = serde_json::from_value(envelope.data).map_err(|_| malformed)?;
+        let action = crate::captures::terminal_status(code).map_or(Action::Observed, Action::Ended);
+        return Ok(Some(ProviderEvent { bot, action }));
+    }
     if envelope.event != "transcript.data" {
         return Ok(None);
     }
     let data: FinalData = serde_json::from_value(envelope.data).map_err(|_| malformed)?;
-    if data.bot.id != bot_id {
-        return Ok(None);
-    }
     let text = data
         .data
         .words
@@ -140,8 +169,9 @@ pub fn final_turn(body: &[u8], bot_id: &str) -> Result<Option<FinalTurn>, Status
     hash.update(end.to_be_bytes());
     hash.update(text.as_bytes());
 
-    Ok(Some(FinalTurn {
+    let turn = FinalTurn {
         utterance_key: hash.finalize().into(),
+        participant_id: data.data.participant.id,
         participant: data
             .data
             .participant
@@ -152,6 +182,10 @@ pub fn final_turn(body: &[u8], bot_id: &str) -> Result<Option<FinalTurn>, Status
             .unwrap_or("Participant")
             .to_owned(),
         text,
+    };
+    Ok(Some(ProviderEvent {
+        bot: data.bot,
+        action: Action::Turn(turn),
     }))
 }
 
