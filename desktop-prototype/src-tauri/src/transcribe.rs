@@ -11,7 +11,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
@@ -30,8 +30,19 @@ pub async fn run(
     key: String,
     audio: mpsc::Receiver<String>,
     ready: Arc<AtomicBool>,
+    coach_updates: Option<watch::Sender<()>>,
 ) {
-    let result = transcribe(&app, &api, conversation_id, source, &key, audio, &ready).await;
+    let result = transcribe(
+        &app,
+        &api,
+        conversation_id,
+        source,
+        &key,
+        audio,
+        &ready,
+        coach_updates.as_ref(),
+    )
+    .await;
     ready.store(false, Ordering::Release);
     if let Err(error) = result {
         eprintln!("{}: {error}", source.label());
@@ -47,6 +58,7 @@ async fn transcribe(
     key: &str,
     mut audio: mpsc::Receiver<String>,
     ready: &AtomicBool,
+    coach_updates: Option<&watch::Sender<()>>,
 ) -> Result<(), String> {
     let mut request = TRANSCRIPTION_URL
         .into_client_request()
@@ -161,6 +173,9 @@ async fn transcribe(
                         if let Some(text) = text {
                             let turn = api.save(conversation_id, source.label(), id, &text).await?;
                             let _ = app.emit("desktop-turn", TurnEvent { conversation_id, turn });
+                            if let Some(updates) = coach_updates {
+                                let _ = updates.send(());
+                            }
                         }
                         in_order.pop_front();
                         remaining = remaining.saturating_sub(1);

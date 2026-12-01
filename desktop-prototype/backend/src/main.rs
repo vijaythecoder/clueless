@@ -1,3 +1,4 @@
+mod coach;
 mod store;
 
 use std::{env, fs::OpenOptions, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
@@ -158,6 +159,27 @@ fn main() -> ExitCode {
                 route.post("/conversations", move |request: Request| {
                     create_conversation(request, new_credentials.clone())
                 });
+                let coach_reads = credentials.clone();
+                route.get(
+                    "/conversations/{id}/coach",
+                    move |Params(id): Params<i64>, request: Request| {
+                        coach::list(id, request, coach_reads.clone())
+                    },
+                );
+                let coach_input = credentials.clone();
+                route.get(
+                    "/conversations/{id}/coach/input",
+                    move |Params(id): Params<i64>, request: Request| {
+                        coach::input(id, request, coach_input.clone())
+                    },
+                );
+                let coach_writes = credentials.clone();
+                route.post(
+                    "/conversations/{id}/coach",
+                    move |Params(id): Params<i64>, request: Request| {
+                        coach::save(id, request, coach_writes.clone())
+                    },
+                );
                 let finish_credentials = credentials.clone();
                 route.post(
                     "/conversations/{id}/finish",

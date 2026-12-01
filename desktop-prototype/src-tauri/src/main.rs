@@ -1,4 +1,5 @@
 mod backend;
+mod coach;
 mod transcribe;
 
 use std::{
@@ -16,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
-    sync::{Mutex, mpsc, oneshot},
+    sync::{Mutex, mpsc, oneshot, watch},
 };
 
 struct Desktop {
@@ -92,16 +93,28 @@ async fn list_turns(conversation_id: i64, state: State<'_, Desktop>) -> Result<V
     state.backend.api.list_turns(conversation_id).await
 }
 
+async fn openai_api_key() -> Result<String, String> {
+    std::env::var("OPENAI_API_KEY")
+        .ok()
+        .filter(|key| !key.trim().is_empty())
+        .ok_or_else(|| "Launch Clueless with OPENAI_API_KEY to start a call".to_owned())
+}
+
 #[tauri::command]
-async fn start_call(app: AppHandle, state: State<'_, Desktop>) -> Result<Conversation, String> {
+async fn start_call(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    template_id: Option<String>,
+) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     if active.as_ref().is_some_and(|call| !call.task.is_finished()) {
         return Err("A recording is already running".into());
     }
-    let key = std::env::var("OPENAI_API_KEY")
-        .ok()
-        .filter(|key| !key.trim().is_empty())
-        .ok_or_else(|| "Launch Clueless with OPENAI_API_KEY to start a call".to_owned())?;
+    let key = openai_api_key().await?;
+    let coaching = match template_id {
+        Some(id) => Some(coach::preset(&state.backend.api, &id).await?),
+        None => None,
+    };
     let helper = sibling("clueless-audio").map_err(|_| "Couldn't locate the audio helper")?;
     if !helper.is_file() {
         return Err("The macOS audio helper is missing from this build".into());
@@ -110,12 +123,25 @@ async fn start_call(app: AppHandle, state: State<'_, Desktop>) -> Result<Convers
     let (stop, stopped) = oneshot::channel();
     let api = state.backend.api.clone();
     let id = conversation.id;
+    let coach_updates = coaching.map(|preset| {
+        let (updates, reader) = watch::channel(());
+        tokio::spawn(coach::run(
+            app.clone(),
+            api.clone(),
+            id,
+            preset,
+            key.clone(),
+            reader,
+        ));
+        updates
+    });
     let task = tokio::spawn(async move {
         let config = Capture {
             app,
             api,
             conversation_id: id,
             key,
+            coach_updates,
         };
         let recording = config.record(helper, stopped).await;
         let finish = config.api.finish_conversation(id, recording.is_err()).await;
@@ -144,6 +170,7 @@ struct Capture {
     api: Api,
     conversation_id: i64,
     key: String,
+    coach_updates: Option<watch::Sender<()>>,
 }
 
 impl Capture {
@@ -210,7 +237,7 @@ impl Capture {
                                     if let Some(channel) = channel.take() {
                                         workers.push(tokio::spawn(transcribe::run(
                                             self.app.clone(), self.api.clone(), self.conversation_id,
-                                            source, self.key.clone(), channel, ready.clone(),
+                                            source, self.key.clone(), channel, ready.clone(), self.coach_updates.clone(),
                                         )));
                                     }
                                 }
@@ -283,6 +310,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_conversations,
             list_turns,
+            coach::list_coach_runs,
+            coach::analyze_conversation,
             start_call,
             stop_call
         ])

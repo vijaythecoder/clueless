@@ -142,6 +142,24 @@ impl Drop for Backend {
 }
 
 impl Api {
+    pub async fn local_action<T: DeserializeOwned>(
+        &self,
+        resource: &str,
+        body: &serde_json::Value,
+    ) -> Result<T, String> {
+        self.request(
+            self.http
+                .post(format!("{}/{resource}", self.base))
+                .json(body),
+        )
+        .await
+    }
+
+    pub async fn local_get<T: DeserializeOwned>(&self, resource: &str) -> Result<T, String> {
+        self.request(self.http.get(format!("{}/{resource}", self.base)))
+            .await
+    }
+
     pub async fn start_conversation(&self) -> Result<Conversation, String> {
         self.request(
             self.http

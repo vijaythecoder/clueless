@@ -133,3 +133,10 @@ button:disabled { opacity: 0.6; cursor: default; }
     .main { padding-inline: 17px; }
     .call-actions { gap: 10px; }
 }
+
+.secondary { background: var(--surface); color: inherit; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+.meeting-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+.meeting-tabs button { padding: 6px 10px; }
+.meeting-tabs button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.template-choice { display: grid; gap: 3px; color: var(--muted); font-size: 11px; }
+.template-choice select { background: var(--surface); color: inherit; border: 1px solid var(--border); border-radius: 6px; padding: 4px 7px; }

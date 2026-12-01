@@ -2,6 +2,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import CoachPanel from './CoachPanel.vue';
 
 type Source = 'mic' | 'system';
 
@@ -29,7 +30,7 @@ interface CaptureStatus {
 }
 
 interface StatusEvent extends CaptureStatus {
-    source: Source | 'call';
+    source: Source | 'call' | 'coach';
 }
 
 const sources: Source[] = ['mic', 'system'];
@@ -50,6 +51,21 @@ const captureStatus = ref<Record<Source, CaptureStatus>>({
     system: { state: 'idle' },
 });
 const transcript = ref<HTMLElement>();
+const meetingView = ref<'transcript' | 'coach'>('transcript');
+const liveTemplate = ref('');
+const activeTemplate = ref('');
+const coachStatus = ref('');
+const templateOptions = ref([
+    { id: 'standup', name: 'Standup' },
+    { id: 'sales', name: 'Sales' },
+    { id: 'customer-success', name: 'Customer Success' },
+]);
+
+function showEvidence(turnId: number) {
+    meetingView.value = 'transcript';
+    void nextTick(() => document.getElementById(`turn-${turnId}`)?.scrollIntoView({ block: 'center' }));
+}
+
 const selected = computed(() => conversations.value.find((conversation) => conversation.id === selectedId.value));
 const visibleTurns = computed(() => selectedId.value === null ? [] : turnsByConversation.value[selectedId.value] ?? []);
 const isRecordingHere = computed(() => recordingId.value !== null && recordingId.value === selectedId.value);
@@ -132,8 +148,10 @@ async function startCall(): Promise<void> {
     error.value = '';
     busy.value = 'start';
     resetCapture('starting');
+    coachStatus.value = '';
     try {
-        const conversation = await invoke<Conversation>('start_call');
+        const conversation = await invoke<Conversation>('start_call', { templateId: liveTemplate.value || null });
+        activeTemplate.value = liveTemplate.value;
         conversations.value = [
             conversation,
             ...conversations.value.filter((item) => item.id !== conversation.id),
@@ -185,6 +203,10 @@ onMounted(async () => {
         disposers.push(onTurn);
 
         const onStatus = await listen<StatusEvent>('desktop-status', ({ payload }) => {
+            if (payload.source === 'coach') {
+                coachStatus.value = payload.message ?? '';
+                return;
+            }
             if (payload.source === 'call') {
                 if (failureStates.has(payload.state) && payload.message) error.value = payload.message;
                 return;
@@ -216,6 +238,13 @@ onUnmounted(() => {
         <header class="topbar">
             <span class="brand">Clueless</span>
             <div class="call-actions">
+                <label v-if="recordingId === null" class="template-choice">
+                    Live coaching
+                    <select v-model="liveTemplate" :disabled="busy !== null">
+                        <option value="">Off</option>
+                        <option v-for="option in templateOptions" :key="option.id" :value="option.id">{{ option.name }}</option>
+                    </select>
+                </label>
                 <span class="call-status" :class="{ recording: recordingId !== null }" role="status">
                     <span class="status-dot" aria-hidden="true"></span>
                     {{ recordingLabel }}
@@ -288,9 +317,23 @@ onUnmounted(() => {
                     </p>
                 </header>
 
-                <section ref="transcript" class="transcript" aria-label="Saved transcript turns">
+                <div class="meeting-tabs" aria-label="Conversation view">
+                    <button class="secondary" type="button" :aria-pressed="meetingView === 'transcript'" @click="meetingView = 'transcript'">Transcript</button>
+                    <button class="secondary" type="button" :aria-pressed="meetingView === 'coach'" @click="meetingView = 'coach'">Coaching</button>
+                </div>
+                <p v-if="isRecordingHere && coachStatus" class="source-message" role="status">{{ coachStatus }}</p>
+                <CoachPanel
+                    v-show="meetingView === 'coach'"
+                    :conversation-id="selectedId"
+                    :template-id="isRecordingHere ? activeTemplate : liveTemplate"
+                    :template-options="templateOptions"
+                    :has-turns="visibleTurns.length > 0"
+                    :recording="isRecordingHere"
+                    @evidence="showEvidence"
+                />
+                <section v-show="meetingView === 'transcript'" ref="transcript" class="transcript" aria-label="Saved transcript turns">
                     <ol v-if="visibleTurns.length" class="turn-list" aria-live="polite" aria-relevant="additions">
-                        <li v-for="turn in visibleTurns" :key="turn.id" class="turn">
+                        <li v-for="turn in visibleTurns" :id="`turn-${turn.id}`" :key="turn.id" class="turn">
                             <span class="turn-source" :class="turn.source">{{ sourceName[turn.source] }}</span>
                             <p>{{ turn.text }}</p>
                         </li>
