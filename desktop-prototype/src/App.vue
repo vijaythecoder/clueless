@@ -454,7 +454,7 @@ onUnmounted(() => {
                     <Participants v-if="selected?.is_teams" :conversation-id="selectedId"
                         :refresh-key="visibleTurns.length" />
                     <HistoryDetails :conversation-id="selectedId" :recording="recordingId !== null"
-                        @changed="loadHistory" @deleted="removeFromHistory" />
+                        @changed="loadHistory" @deleted="removeFromHistory" @templates-imported="loadTemplates" />
                 </div>
                 <section v-show="meetingView === 'transcript'" ref="transcript" class="transcript" aria-label="Saved transcript turns">
                     <ol v-if="visibleTurns.length" class="turn-list" aria-live="polite" aria-relevant="additions">

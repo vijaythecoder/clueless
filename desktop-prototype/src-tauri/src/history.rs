@@ -29,6 +29,8 @@ pub struct ImportResult {
     conversations: usize,
     turns: usize,
     insights: usize,
+    templates: usize,
+    variables: usize,
 }
 
 #[tauri::command]

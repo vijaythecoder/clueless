@@ -16,10 +16,12 @@ interface ImportResult {
     conversations: number;
     turns: number;
     insights: number;
+    templates: number;
+    variables: number;
 }
 
 const props = defineProps<{ conversationId: number | null; recording: boolean }>();
-const emit = defineEmits<{ changed: []; deleted: [id: number] }>();
+const emit = defineEmits<{ changed: []; deleted: [id: number]; templatesImported: [] }>();
 const details = ref<ConversationDetails | null>(null);
 const title = ref('');
 const notes = ref('');
@@ -95,11 +97,13 @@ async function importHistory() {
     status.value = '';
     try {
         const result = await invoke<ImportResult>('import_legacy_history');
-        if (!result.sources) status.value = 'No previous Clueless history was found.';
-        else if (!result.conversations && !result.turns && !result.insights) status.value = 'All available history was already imported.';
-        else {
-            status.value = `Imported ${result.conversations} conversations, ${result.turns} turns, and ${result.insights} insights.`;
-            emit('changed');
+        if (!result.sources) status.value = 'No previous Clueless data was found.';
+        else if (!result.conversations && !result.turns && !result.insights && !result.templates && !result.variables) {
+            status.value = 'No new conversations, templates, or variables to import.';
+        } else {
+            status.value = `Imported ${result.conversations} conversations, ${result.turns} turns, ${result.insights} insights, ${result.templates} templates, and ${result.variables} variables.`;
+            if (result.conversations || result.turns || result.insights) emit('changed');
+            if (result.templates) emit('templatesImported');
         }
     } catch (cause) {
         error.value = String(cause);
@@ -124,7 +128,7 @@ function insightText(data: unknown): string {
 
 <template>
     <details class="conversation-details" :open="conversationId === null || undefined">
-        <summary>{{ conversationId === null ? 'Import history' : 'Conversation details' }}</summary>
+        <summary>{{ conversationId === null ? 'Import previous Clueless data' : 'Conversation details' }}</summary>
         <div class="details-content">
             <p v-if="loading" role="status">Loading…</p>
             <template v-if="details">
@@ -155,7 +159,7 @@ function insightText(data: unknown): string {
                     </article>
                 </div>
             </template>
-            <button type="button" class="action secondary import" :disabled="recording || action !== null" @click="importHistory">{{ action === 'importing' ? 'Importing…' : 'Import previous Clueless history' }}</button>
+            <button type="button" class="action secondary import" :disabled="recording || action !== null" @click="importHistory">{{ action === 'importing' ? 'Importing…' : 'Import previous Clueless data' }}</button>
             <p v-if="error" class="details-error" role="alert">{{ error }}</p>
             <p v-if="status" role="status">{{ status }}</p>
         </div>

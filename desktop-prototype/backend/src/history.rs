@@ -18,6 +18,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{ApiResult, authorize, database_error, reply, request_json, store};
 
+#[path = "history_assets.rs"]
+mod assets;
+
 #[derive(Serialize)]
 struct ConversationDetails {
     title: Option<String>,
@@ -49,6 +52,8 @@ struct ImportResult {
     conversations: u64,
     turns: u64,
     insights: u64,
+    templates: u64,
+    variables: u64,
 }
 
 pub fn routes(route: &mut Router, credentials: Arc<[u8; 32]>) {
@@ -241,7 +246,11 @@ async fn import_database(
         .pragma("trusted_schema", "OFF");
     let mut connection = SqliteConnection::connect_with(&options).await?;
     let mut source = connection.begin().await?;
+    let has_assets = assets::import(store, &mut source, result).await?;
     let Some(session_fields) = columns(&mut source, "conversation_sessions").await? else {
+        if has_assets {
+            result.sources += 1;
+        }
         return Ok(());
     };
     let transcript_fields = columns(&mut source, "conversation_transcripts").await?;
