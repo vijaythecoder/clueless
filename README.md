@@ -1,6 +1,6 @@
 # Clueless
 
-![License: MIT + Commons Clause](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-orange)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
 
 AI-powered meeting assistant for real-time transcription, conversation analysis, and actionable insights.
 
@@ -111,15 +111,19 @@ Contributions are welcome! Please check out our [Contributing Guide](CONTRIBUTIN
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE) with the [Commons Clause](COMMONS_CLAUSE.md).
+Clueless is open source under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). Copyright © 2025–2026 Vijay Tupakula.
 
-**Personal and internal use = free. SaaS or resale? Contact us.**
+- ✅ **Use it** for free: personally, at work, or across your company
+- ✅ **Modify and self-host it** on your own infrastructure
+- ✅ **Share it**, as long as you keep it under the AGPL-3.0
+- ⚠️ **If you run a modified version as a service for others**, you must offer them its full source code under the AGPL-3.0
 
-### What this means:
-- ✅ **Use it** for personal projects or within your company
-- ✅ **Modify it** to fit your needs
-- ✅ **Self-host it** on your own infrastructure
-- ❌ **Cannot sell** as a hosted service or SaaS product
-- ❌ **Cannot resell** without a commercial agreement
+Earlier versions, including the v1.0.0 release, were published under the MIT License with the Commons Clause, and copies obtained then stay under those terms.
 
-For commercial licensing inquiries, please reach out via [Discord](https://discord.gg/PhPMPrxcKw) or create an issue.
+The Clueless name and logo aren't covered by the license. Please don't use them for your own fork or service without permission.
+
+Need different terms, for example to embed Clueless in a closed-source product? Reach out on [Discord](https://discord.gg/PhPMPrxcKw) or open an issue about a commercial license.
+
+### Contributing
+
+Contributors sign our [Contributor License Agreement](CLA.md) once, by replying to a bot comment on their first pull request. You keep ownership of your work. The CLA lets the project also offer Clueless under commercial terms, which funds its development, and it promises that every accepted contribution stays available under an open source license. See [CONTRIBUTING.md](CONTRIBUTING.md).

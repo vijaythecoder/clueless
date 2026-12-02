@@ -11,6 +11,7 @@ First off, thank you for considering contributing to Clueless! It's people like 
 - [Pull Request Process](#pull-request-process)
 - [Coding Standards](#coding-standards)
 - [Community](#community)
+- [License and CLA](#license-and-cla)
 
 ## Code of Conduct
 
@@ -53,11 +54,12 @@ Unsure where to begin contributing? You can start by looking through these issue
 ### Pull Requests
 
 1. Fork the repo and create your branch from `main`
-2. If you've added code that should be tested, add tests
-3. If you've changed APIs, update the documentation
-4. Ensure the test suite passes
-5. Make sure your code follows the existing style
-6. Issue that pull request!
+2. Sign the [Contributor License Agreement](CLA.md) when the bot asks on your first pull request (see [License and CLA](#license-and-cla))
+3. If you've added code that should be tested, add tests
+4. If you've changed APIs, update the documentation
+5. Ensure the test suite passes
+6. Make sure your code follows the existing style
+7. Issue that pull request!
 
 ## Development Setup
 
@@ -163,6 +165,16 @@ Unsure where to begin contributing? You can start by looking through these issue
 
 - Join our [GitHub Discussions](https://github.com/vijaythecoder/clueless/discussions)
 - Ask questions in [Issues](https://github.com/vijaythecoder/clueless/issues)
+
+## License and CLA
+
+Clueless is licensed under the [AGPL-3.0](LICENSE). By contributing, you agree that your contributions are covered by the [Clueless Contributor License Agreement](CLA.md).
+
+On your first pull request, a bot will comment asking you to sign. Reply on the pull request with:
+
+> I have read the CLA Document and I hereby sign the CLA
+
+That signature covers all your future contributions. You keep the copyright in your work. The CLA lets the maintainer also offer Clueless under commercial terms, and it promises that every accepted contribution stays available under an open source license. If you contribute on behalf of an employer, make sure you're allowed to sign for them.
 
 ## Recognition
 
