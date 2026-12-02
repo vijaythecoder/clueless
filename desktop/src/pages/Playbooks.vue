@@ -134,8 +134,9 @@ async function save() {
 
 async function duplicate() {
     if (!draft.value) return;
-    const { id: _id, ...rest } = clean(draft.value);
-    const id = await persist({ ...rest, name: `${rest.name} copy`, is_system: false, usage_count: 0 });
+    const copy = clean(draft.value);
+    delete copy.id;
+    const id = await persist({ ...copy, name: `${copy.name} copy`, is_system: false, usage_count: 0 });
     const playbook = playbooks.value.find((item) => item.id === id);
     if (playbook) select(playbook);
 }
