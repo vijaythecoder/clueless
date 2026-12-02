@@ -211,8 +211,12 @@ pub async fn start_meeting_call(
             Some(json!({"meeting_url":url.as_str(),"bot_name":bot_name})),
         )
         .await?;
-    if remote.status == "failed" {
-        return Err("Couldn't join that meeting".into());
+    match remote.status.as_str() {
+        "starting" | "active" | "uncertain" => {}
+        "stopping" => {
+            return Err("Clueless is still leaving that meeting. Try again in a moment.".into());
+        }
+        _ => return Err("Couldn't join that meeting".into()),
     }
     let api = &state.backend.api;
     let linked = attach(api, &hosted, &remote.id).await?;

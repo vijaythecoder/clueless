@@ -287,24 +287,21 @@ pub(crate) async fn start(
     let (meeting_url, key) = meeting_identity(&input.meeting_url)?;
     let bot_name = bot_name(input.bot_name.as_deref())?;
     let store = store::connection().map_err(database_error)?;
-    let row = store
-        .query(
-            "WITH proposed AS (SELECT gen_random_uuid()::text AS id)
-         INSERT INTO hosted_recall_captures (id, meeting_key, status)
-         SELECT id, $1, 'starting' FROM proposed
-         ON CONFLICT (meeting_key) WHERE status IN ('starting', 'active', 'uncertain', 'stopping')
-         DO UPDATE SET meeting_key = EXCLUDED.meeting_key
-         RETURNING id, status, bot_id, provider_key, id = (SELECT id FROM proposed) AS reserved",
-        )
-        .bind(key.to_vec())
-        .select_one()
-        .await
-        .map_err(database_error)?
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let reserved: bool = row
-        .try_get("reserved")
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let capture = Capture::from_row(row).map_err(database_error)?;
+    let (mut capture, mut reserved) = reserve(&store, &key).await?;
+    if !reserved {
+        // The meeting already has a capture. Check it with the provider: if it has
+        // ended since, the meeting is free again and this start gets a new bot.
+        probe(&store, control, &capture.id)
+            .await
+            .map_err(database_error)?;
+        let existing = get(&store, &capture.id)
+            .await
+            .map_err(database_error)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if matches!(existing.status.as_str(), "stopped" | "failed") {
+            (capture, reserved) = reserve(&store, &key).await?;
+        }
+    }
 
     if reserved {
         match control.create(&meeting_url, &capture, &bot_name).await {
@@ -324,10 +321,6 @@ pub(crate) async fn start(
                 .await
                 .map_err(database_error)?,
         }
-    } else {
-        probe(&store, control, &capture.id)
-            .await
-            .map_err(database_error)?;
     }
 
     let current = get(&store, &capture.id)
@@ -335,6 +328,33 @@ pub(crate) async fn start(
         .map_err(database_error)?
         .ok_or(StatusCode::NOT_FOUND)?;
     Ok(([(crate::CACHE_CONTROL, "no-store")], Json(current)))
+}
+
+/// Reserves the meeting for a new capture, or returns the capture that still
+/// holds it. The flag says whether the returned capture is the new reservation.
+async fn reserve(
+    store: &store::TranscriptStore,
+    key: &[u8; 32],
+) -> Result<(Capture, bool), StatusCode> {
+    let row = store
+        .query(
+            "WITH proposed AS (SELECT gen_random_uuid()::text AS id)
+         INSERT INTO hosted_recall_captures (id, meeting_key, status)
+         SELECT id, $1, 'starting' FROM proposed
+         ON CONFLICT (meeting_key) WHERE status IN ('starting', 'active', 'uncertain', 'stopping')
+         DO UPDATE SET meeting_key = EXCLUDED.meeting_key
+         RETURNING id, status, bot_id, provider_key, id = (SELECT id FROM proposed) AS reserved",
+        )
+        .bind(key.to_vec())
+        .select_one()
+        .await
+        .map_err(database_error)?
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let reserved: bool = row
+        .try_get("reserved")
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let capture = Capture::from_row(row).map_err(database_error)?;
+    Ok((capture, reserved))
 }
 
 pub(crate) async fn stop(

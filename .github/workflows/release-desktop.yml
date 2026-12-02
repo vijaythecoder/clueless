@@ -128,10 +128,18 @@ jobs:
           DIR: ${{ steps.files.outputs.dir }}
         run: |
           tag="v$VERSION"
-          if ! gh release view "$tag" > /dev/null 2>&1; then
-            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Clueless $VERSION" \
-              --notes "Download the .dmg, open it and drag Clueless to Applications. Requires macOS 15 or later on Apple silicon."
-          fi
+          # Installed apps trust a published release's update files, so only a
+          # draft may be created or refreshed here. Bump the version to release again.
+          draft=$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || echo missing)
+          case "$draft" in
+            missing)
+              gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Clueless $VERSION" \
+                --notes "Download the .dmg, open it and drag Clueless to Applications. Requires macOS 15 or later on Apple silicon." ;;
+            true) ;;
+            *)
+              echo "Release $tag is already published. Bump the version in tauri.conf.json to release again." >&2
+              exit 1 ;;
+          esac
           gh release upload "$tag" "$DIR"/* --clobber
 
       - name: Remove the signing keychain
