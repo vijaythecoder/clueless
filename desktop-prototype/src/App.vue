@@ -77,9 +77,12 @@ onUnmounted(() => unlisteners.forEach((stop) => stop()));
         @ended="ended"
     />
     <template v-else>
-        <header class="topbar">
+        <header class="topbar" data-tauri-drag-region>
             <button type="button" class="wordmark" @click="go({ name: 'home' })">Clueless</button>
-            <nav class="mainnav" aria-label="Main">
+            <button v-if="active" type="button" class="text sm back-live" @click="showLive = true">
+                <span class="live-dot" aria-hidden="true"></span>Back to the call
+            </button>
+            <nav class="mainnav" aria-label="Main" data-tauri-drag-region>
                 <button
                     v-for="item in nav"
                     :key="item.name"
@@ -91,9 +94,6 @@ onUnmounted(() => unlisteners.forEach((stop) => stop()));
                     {{ item.label }}
                 </button>
             </nav>
-            <button v-if="active" type="button" class="text sm back-live" @click="showLive = true">
-                <span class="live-dot" aria-hidden="true"></span>Back to the call
-            </button>
         </header>
 
         <Home
@@ -119,8 +119,6 @@ onUnmounted(() => unlisteners.forEach((stop) => stop()));
 
 <style scoped>
 .back-live {
-    margin-left: auto;
-    margin-right: -10px;
     color: var(--t1);
 }
 </style>

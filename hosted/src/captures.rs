@@ -513,24 +513,48 @@ fn meeting_identity(raw: &str) -> Result<(Url, [u8; 32]), StatusCode> {
         return Err(StatusCode::BAD_REQUEST);
     }
     let mut url = Url::parse(raw).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let host = match url.host_str() {
-        Some("teams.microsoft.com" | "teams.cloud.microsoft") => "teams.microsoft.com",
-        Some("teams.microsoft.us") => "teams.microsoft.us",
-        Some("teams.live.com") => "teams.live.com",
-        _ => return Err(StatusCode::BAD_REQUEST),
-    };
-    let path = url.path().trim_end_matches('/');
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
         || url.port().is_some()
-        || !(path.starts_with("/meet/") || path.starts_with("/l/meetup-join/"))
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    // Queries can differ between invitees and may contain credentials. Forward
-    // the supplied URL to Recall but reserve by the stable Teams join path.
-    let key = Sha256::digest(format!("{host}{path}").as_bytes()).into();
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let path = url.path().trim_end_matches('/').to_owned();
+    let under = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    // Queries can differ between invitees and may contain credentials. Forward the
+    // supplied URL but reserve by the stable part of the join link.
+    let stable = if under("zoom.us") || under("zoomgov.com") {
+        ["/j/", "/w/", "/s/", "/my/", "/wc/"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+            .then(|| format!("zoom.us{path}"))
+    } else if host == "meet.google.com" {
+        (path.len() > 1).then(|| format!("{host}{path}"))
+    } else if matches!(
+        host.as_str(),
+        "teams.microsoft.com" | "teams.cloud.microsoft" | "teams.microsoft.us" | "teams.live.com"
+    ) {
+        let host = if host == "teams.cloud.microsoft" { "teams.microsoft.com" } else { &host };
+        (path.starts_with("/meet/") || path.starts_with("/l/meetup-join/"))
+            .then(|| format!("{host}{path}"))
+    } else if under("webex.com") {
+        (path.len() > 1).then(|| format!("{host}{path}"))
+    } else if host == "meet.goto.com" || under("gotomeeting.com") || host == "gotomeet.me" {
+        let id = url
+            .query_pairs()
+            .find(|(key, _)| key == "meetingId")
+            .map(|(_, value)| value.into_owned());
+        match id {
+            Some(id) if !id.is_empty() => Some(format!("goto/{id}")),
+            _ => (path.len() > 1).then(|| format!("{host}{path}")),
+        }
+    } else {
+        None
+    };
+    let stable = stable.ok_or(StatusCode::BAD_REQUEST)?;
+    let key = Sha256::digest(stable.as_bytes()).into();
     url.set_fragment(None);
     Ok((url, key))
 }

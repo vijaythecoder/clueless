@@ -21,6 +21,7 @@
     --k-decision: #2758c9;
     --k-team: #0d7470;
     --k-commitment: #1d7a3a;
+    --traffic-lights: 92px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -108,13 +109,20 @@ p {
 }
 
 /* Header and tabs */
+/* The window's title bar: macOS draws the traffic lights over its left edge. */
 .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 12px 28px;
-    padding: 18px 32px;
+    gap: 16px;
+    height: 52px;
+    padding: 0 32px 0 var(--traffic-lights);
     border-bottom: 1px solid var(--line);
+    background: var(--paper);
+    -webkit-user-select: none;
+    user-select: none;
 }
 .wordmark {
     padding: 0;
@@ -128,8 +136,10 @@ p {
 }
 .mainnav {
     display: flex;
-    flex-wrap: wrap;
+    align-items: center;
     gap: 22px;
+    margin-left: auto;
+    align-self: stretch;
 }
 .tab {
     padding: 6px 0;
@@ -626,7 +636,9 @@ input[type='checkbox']:not(.switch) {
 }
 
 @media (max-width: 760px) {
-    .topbar,
+    .topbar {
+        padding-right: 20px;
+    }
     .page {
         padding-left: 20px;
         padding-right: 20px;

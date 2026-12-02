@@ -17,7 +17,7 @@ Open **Settings** to configure the OpenAI key in macOS Keychain. Launches can al
 
 ## How it works
 
-- **Home** starts a call. Listen to this Mac (microphone and system audio) or a Teams meeting, pick a **playbook**, and press Start listening. The window is hidden from screen sharing.
+- **Home** starts a call. Listen to this Mac (microphone and system audio) or paste a meeting link (Zoom, Google Meet, Teams, Webex or GoTo), pick a **playbook**, and press Start listening. The window is hidden from screen sharing.
 - **Live call** has three columns. **Plan** (left) starts with the playbook's Discover and Close steps. When the customer names a pain, Clueless appends a Show step for it. Steps tick off as they're covered and are never reordered, and the biggest pain is marked in place. **Now** (centre) shows one thing to say, with why, plus **Said it** (Space) and **Skip** (→). The right column lists what the customer side said: pains, costs, deadlines, decision makers, team and commitments. The bottom shows the last two lines as they're spoken. **Mini window** opens a floating card that stays on top and is hidden from screen sharing.
 - **Calls** lists every call. Each call has four tabs: **Summary** (moments, to-dos, the customer), **Coach** (a review after the call, with what to work on), **Transcript**, and **Notes**. **Draft follow-up email** writes the email. **Export** saves Markdown to Downloads.
 - **Playbooks** set how Clueless helps during a call, plus the Discover, Show and Close steps of the plan.
@@ -28,9 +28,9 @@ Live coaching and the review use OpenAI Responses (`OPENAI_RECALL_ANALYSIS_MODEL
 
 Set `CLUELESS_MICROPHONE_ONLY=1` in the app process environment to capture only the microphone. Optionally set `CLUELESS_MICROPHONE_DEVICE` to the exact macOS device display name.
 
-## Teams capture
+## Joining a meeting by link
 
-**Settings → Teams capture** connects to the separate [Laravel Rust hosted service](../hosted/README.md). The hosted service needs Postgres, Recall credentials, and a public HTTPS webhook. Teams calls have named speakers. Clueless attaches the transcript to the original conversation when it reconnects.
+There's nothing to set up in the app. Paste a meeting link on Home and Clueless joins the meeting through the separate [Laravel Rust hosted service](../hosted/README.md), so every line comes with the speaker's name. The service address and control token come from `CLUELESS_HOSTED_URL` and `CLUELESS_HOSTED_CONTROL_TOKEN`. They're read from the app's environment at run time, or baked in when those variables are set at build time. A build without them says joining by link isn't available. The hosted service needs Postgres, provider credentials, and a public HTTPS webhook.
 
 ## Development checks
 

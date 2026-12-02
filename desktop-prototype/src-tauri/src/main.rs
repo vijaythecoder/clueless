@@ -5,7 +5,7 @@ mod live;
 mod participants;
 mod sales_tools;
 mod settings;
-mod teams;
+mod meeting;
 mod transcribe;
 
 use std::{
@@ -346,11 +346,8 @@ fn main() {
             settings::openai_key_status,
             settings::save_openai_key,
             settings::remove_openai_key,
-            teams::teams_connection,
-            teams::save_teams_connection,
-            teams::start_teams_call,
-            teams::open_teams_link,
-            teams::resume_teams_call,
+            meeting::start_meeting_call,
+            meeting::resume_meeting_call,
             start_call,
             stop_call,
             toggle_mini

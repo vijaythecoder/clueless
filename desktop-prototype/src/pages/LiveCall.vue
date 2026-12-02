@@ -162,8 +162,8 @@ onUnmounted(() => {
 
 <template>
     <div class="live">
-        <header class="bar">
-            <div class="who">
+        <header class="bar" data-tauri-drag-region>
+            <div class="who" data-tauri-drag-region>
                 <button type="button" class="wordmark" title="Go to Home — the call keeps running" @click="emit('home')">
                     Clueless
                 </button>
@@ -347,8 +347,11 @@ onUnmounted(() => {
     flex-wrap: wrap;
     align-items: center;
     gap: 12px 28px;
-    padding: 18px 32px;
+    min-height: 52px;
+    padding: 8px 32px 8px var(--traffic-lights);
     border-bottom: 1px solid var(--line);
+    -webkit-user-select: none;
+    user-select: none;
 }
 .who {
     display: flex;
@@ -670,7 +673,7 @@ onUnmounted(() => {
         font-size: 26px;
     }
     .bar {
-        padding: 14px 20px;
+        padding: 8px 20px 8px var(--traffic-lights);
     }
 }
 @media (prefers-reduced-motion: reduce) {

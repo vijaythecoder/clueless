@@ -172,4 +172,4 @@ export type Route =
     | { name: 'settings'; section?: SettingsSection };
 
 export type CallTab = 'summary' | 'coach' | 'transcript' | 'notes';
-export type SettingsSection = 'general' | 'openai' | 'connections' | 'teams' | 'privacy' | 'appearance';
+export type SettingsSection = 'general' | 'openai' | 'connections' | 'privacy' | 'appearance';

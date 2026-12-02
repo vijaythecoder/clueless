@@ -47,7 +47,7 @@ const meta = computed(() => {
         duration(call.value),
         who,
         playbookName.value ? `${playbookName.value} playbook` : '',
-        call.value.is_teams ? 'Teams' : '',
+        call.value.is_teams ? 'Joined by link' : '',
     ]
         .filter(Boolean)
         .join(' · ');

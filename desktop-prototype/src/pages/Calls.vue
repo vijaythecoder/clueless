@@ -22,7 +22,7 @@ const shown = computed(() => {
 
 function meta(call: Conversation) {
     const parts = [day(call.created_at), duration(call)];
-    if (call.is_teams) parts.push('Teams');
+    if (call.is_teams) parts.push('Joined by link');
     if (call.status === 'interrupted') parts.push('interrupted');
     return parts.filter(Boolean).join(' · ');
 }

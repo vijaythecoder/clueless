@@ -1,6 +1,6 @@
 # Clueless hosted prototype
 
-Laravel Rust 0.1.4 accepts signed Teams transcript events from Recall. Two scoped viewer tokens can read a preassigned meeting over HTTP or subscribe to its server-sent events. An optional control API can create and stop a Recall bot for a Teams join link. Postgres stores one row per finalized turn.
+Laravel Rust 0.1.4 accepts signed meeting transcript events from Recall. Two scoped viewer tokens can read a preassigned meeting over HTTP or subscribe to its server-sent events. An optional control API can create and stop a Recall bot for a Zoom, Google Meet, Microsoft Teams, Webex or GoTo Meeting join link. Postgres stores one row per finalized turn.
 
 ## Start locally
 
@@ -51,4 +51,4 @@ You can omit the preassigned meeting and its viewer tokens when only using dynam
 - `POST /captures/{id}/stop` requests that the bot leave and returns `{id,status}`.
 - `GET /captures/{id}/turns?after=0` returns `{turns,cursor,status}`.
 
-Authenticate these routes with `Authorization: Bearer <HOSTED_CONTROL_TOKEN>`. A successful start acknowledges the bot reservation and can precede admission to the meeting. A timeout leaves the meeting reserved until the bot can be identified by its provider metadata or a signed webhook. Repeating start for a reserved Teams join path returns the same capture; a bot must reach a confirmed terminal state before that path is available for another bot. The join link and its password are passed to Recall at creation and are not stored in the hosted database.
+Authenticate these routes with `Authorization: Bearer <HOSTED_CONTROL_TOKEN>`. A successful start acknowledges the bot reservation and can precede admission to the meeting. A timeout leaves the meeting reserved until the bot can be identified by its provider metadata or a signed webhook. Repeating start for a reserved meeting join link returns the same capture; a bot must reach a confirmed terminal state before that link is available for another bot. The join link and its password are passed to Recall at creation and are not stored in the hosted database.

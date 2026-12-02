@@ -19,7 +19,6 @@ const sections: { id: SettingsSection; label: string }[] = [
     { id: 'general', label: 'General' },
     { id: 'openai', label: 'OpenAI' },
     { id: 'connections', label: 'Connections' },
-    { id: 'teams', label: 'Teams capture' },
     { id: 'privacy', label: 'Privacy' },
     { id: 'appearance', label: 'Appearance' },
 ];
@@ -85,47 +84,15 @@ async function removeKey() {
     }
 }
 
-// Teams capture
-const teams = ref<{ base_url: string; configured: boolean } | null>(null);
-const teamsUrl = ref('');
-const teamsToken = ref('');
-const teamsBusy = ref(false);
-const teamsError = ref('');
-const teamsNote = ref('');
-
-async function saveTeams() {
-    teamsBusy.value = true;
-    teamsError.value = '';
-    teamsNote.value = '';
-    try {
-        teams.value = await invoke<{ base_url: string; configured: boolean }>('save_teams_connection', {
-            baseUrl: teamsUrl.value.trim(),
-            accessToken: teamsToken.value.trim(),
-        });
-        teamsUrl.value = teams.value.base_url;
-        teamsToken.value = '';
-        teamsNote.value = teams.value.configured ? 'Teams capture is ready.' : 'Saved.';
-    } catch (cause) {
-        teamsError.value = message(cause);
-    } finally {
-        teamsBusy.value = false;
-    }
-}
-
 // Appearance
 const appearance = ref<Appearance>(getAppearance());
 watch(appearance, (value) => void setAppearance(value).catch(() => {}));
 
 onMounted(async () => {
-    const [status, connection] = await Promise.allSettled([
-        invoke<{ source: KeySource }>('openai_key_status'),
-        invoke<{ base_url: string; configured: boolean }>('teams_connection'),
-    ]);
-    if (status.status === 'fulfilled') keySource.value = status.value.source;
-    else keyError.value = message(status.reason);
-    if (connection.status === 'fulfilled') {
-        teams.value = connection.value;
-        teamsUrl.value = connection.value.base_url;
+    try {
+        keySource.value = (await invoke<{ source: KeySource }>('openai_key_status')).source;
+    } catch (cause) {
+        keyError.value = message(cause);
     }
 });
 </script>
@@ -200,40 +167,6 @@ onMounted(async () => {
         </main>
 
         <Connections v-else-if="current === 'connections'" />
-
-        <main v-else-if="current === 'teams'" class="body">
-            <div>
-                <h1 class="h1">Teams capture</h1>
-                <p class="lede">
-                    Clueless can join a Teams meeting through your capture service, so every line comes with the speaker’s name.
-                </p>
-            </div>
-            <section aria-label="Capture service" class="form">
-                <p class="state">{{ teams?.configured ? 'Connected. Pick “Teams meeting” on Home to use it.' : 'Not set up yet.' }}</p>
-                <div>
-                    <label for="teams-url" class="label">Service URL</label>
-                    <input id="teams-url" v-model="teamsUrl" class="input" type="url" placeholder="https://capture.example.com" />
-                </div>
-                <div>
-                    <label for="teams-token" class="label">Access token</label>
-                    <input
-                        id="teams-token"
-                        v-model="teamsToken"
-                        class="input"
-                        type="password"
-                        autocomplete="off"
-                        :placeholder="teams?.configured ? 'Saved — enter a new one to replace it' : ''"
-                    />
-                </div>
-                <div class="actions">
-                    <button type="button" class="primary" :disabled="teamsBusy || !teamsUrl.trim()" @click="saveTeams">
-                        {{ teamsBusy ? 'Saving…' : 'Save' }}
-                    </button>
-                </div>
-                <p v-if="teamsNote" class="hint">{{ teamsNote }}</p>
-                <p v-if="teamsError" class="err">{{ teamsError }}</p>
-            </section>
-        </main>
 
         <main v-else-if="current === 'privacy'" class="body">
             <div>

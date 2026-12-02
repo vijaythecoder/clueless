@@ -1,3 +1,7 @@
+//! Joins a meeting from its link through the capture service and streams the
+//! named transcript into a local call. Nothing is set up by the user: the service
+//! comes from the environment at run time, or from values baked in at build time.
+
 use std::time::Duration;
 
 use reqwest::{Client, Method, Url};
@@ -9,21 +13,13 @@ use tokio::sync::oneshot;
 use crate::{
     Call, Desktop, TurnEvent,
     backend::{Api, Conversation},
-    settings, show_status,
+    show_status,
 };
-
-const ACCOUNT: &str = "hosted-teams-connection";
 
 #[derive(Deserialize, Serialize)]
 struct Connection {
     base_url: String,
     access_token: String,
-}
-
-#[derive(Serialize)]
-pub struct ConnectionStatus {
-    base_url: String,
-    configured: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -58,53 +54,14 @@ struct Hosted {
     http: Client,
 }
 
-#[tauri::command]
-pub async fn teams_connection() -> Result<ConnectionStatus, String> {
-    Ok(connection_status(connection().await?))
-}
-
-#[tauri::command]
-pub async fn save_teams_connection(
-    base_url: String,
-    access_token: Option<String>,
-) -> Result<ConnectionStatus, String> {
-    let base_url = normalize_origin(&base_url)?;
-    let old = connection().await?;
-    let access_token = access_token
-        .filter(|token| !token.trim().is_empty())
-        .or_else(|| {
-            old.filter(|config| config.base_url == base_url)
-                .map(|connection| connection.access_token)
-        })
-        .ok_or("Enter the access token for this hosted service")?;
-    validate_token(&access_token)?;
-    let next = Connection {
-        base_url,
-        access_token,
-    };
-    let value =
-        serde_json::to_string(&next).map_err(|_| "Could not encode the Teams connection")?;
-    settings::write_credential(ACCOUNT, value).await?;
-    Ok(connection_status(Some(next)))
-}
-
-fn connection_status(connection: Option<Connection>) -> ConnectionStatus {
-    ConnectionStatus {
-        configured: connection.is_some(),
-        base_url: connection.map(|item| item.base_url).unwrap_or_default(),
-    }
-}
-
-async fn connection() -> Result<Option<Connection>, String> {
-    if let Some(saved) = settings::read_credential(ACCOUNT).await? {
-        return serde_json::from_str(&saved)
-            .map(Some)
-            .map_err(|_| "The saved Teams connection is invalid".into());
-    }
-    let (Ok(base_url), Ok(access_token)) = (
-        std::env::var("CLUELESS_HOSTED_URL"),
-        std::env::var("CLUELESS_HOSTED_CONTROL_TOKEN"),
-    ) else {
+fn connection() -> Result<Option<Connection>, String> {
+    let base_url = std::env::var("CLUELESS_HOSTED_URL")
+        .ok()
+        .or_else(|| option_env!("CLUELESS_HOSTED_URL").map(str::to_owned));
+    let access_token = std::env::var("CLUELESS_HOSTED_CONTROL_TOKEN")
+        .ok()
+        .or_else(|| option_env!("CLUELESS_HOSTED_CONTROL_TOKEN").map(str::to_owned));
+    let (Some(base_url), Some(access_token)) = (base_url, access_token) else {
         return Ok(None);
     };
     let base_url = normalize_origin(&base_url)?;
@@ -116,7 +73,7 @@ async fn connection() -> Result<Option<Connection>, String> {
 }
 
 fn normalize_origin(input: &str) -> Result<String, String> {
-    let url = Url::parse(input.trim()).map_err(|_| "Enter the hosted service URL")?;
+    let url = Url::parse(input.trim()).map_err(|_| "The meeting service address is invalid")?;
     let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     if (url.scheme() != "https" && !(local && url.scheme() == "http"))
         || url.host_str().is_none()
@@ -126,7 +83,7 @@ fn normalize_origin(input: &str) -> Result<String, String> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err("Enter an HTTPS origin or a local HTTP address without a path".into());
+        return Err("The meeting service address is invalid".into());
     }
     Ok(url.origin().ascii_serialization())
 }
@@ -138,21 +95,20 @@ fn validate_token(token: &str) -> Result<(), String> {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     valid
         .then_some(())
-        .ok_or_else(|| "Enter a valid hosted service access token".into())
+        .ok_or_else(|| "The meeting service token is invalid".into())
 }
 
 impl Hosted {
     async fn new() -> Result<Self, String> {
-        let connection = connection()
-            .await?
-            .ok_or("Configure the hosted Teams service first")?;
+        let connection =
+            connection()?.ok_or("Joining meetings by link isn't available in this build")?;
         let http = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(12))
             .build()
-            .map_err(|_| "Could not prepare the hosted service client")?;
+            .map_err(|_| "Couldn't prepare the meeting connection")?;
         Ok(Self { connection, http })
     }
 
@@ -172,56 +128,58 @@ impl Hosted {
         let response = request
             .send()
             .await
-            .map_err(|_| "Could not reach the hosted Teams service")?;
+            .map_err(|_| "Couldn't reach the meeting service")?;
         if !response.status().is_success() {
             return Err(format!(
-                "Hosted Teams service returned HTTP {}",
+                "The meeting service returned HTTP {}",
                 response.status().as_u16()
             ));
         }
         response
             .json()
             .await
-            .map_err(|_| "The hosted service returned invalid Teams data".into())
+            .map_err(|_| "The meeting service returned an unexpected reply".into())
     }
 }
 
+/// A join link for Zoom, Google Meet, Microsoft Teams, Webex or GoTo Meeting.
 fn meeting_link(meeting_url: &str) -> Result<Url, String> {
-    let url = Url::parse(meeting_url.trim()).map_err(|_| "Enter a Microsoft Teams meeting link")?;
-    let host = url.host_str().unwrap_or_default();
+    const INVALID: &str = "Enter a Zoom, Google Meet, Teams, Webex or GoTo meeting link";
+    let url = Url::parse(meeting_url.trim()).map_err(|_| INVALID)?;
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let path = url.path();
+    let under = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    let supported = if under("zoom.us") || under("zoomgov.com") {
+        ["/j/", "/w/", "/s/", "/my/", "/wc/"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+    } else if host == "meet.google.com" {
+        path.len() > 1 && !path.contains("/landing")
+    } else if matches!(
+        host.as_str(),
+        "teams.microsoft.com" | "teams.live.com" | "teams.cloud.microsoft" | "teams.microsoft.us"
+    ) {
+        path.starts_with("/meet/") || path.starts_with("/l/meetup-join/")
+    } else if under("webex.com") {
+        path.len() > 1
+    } else if host == "meet.goto.com" || under("gotomeeting.com") || host == "gotomeet.me" {
+        path.len() > 1 || url.query_pairs().any(|(key, _)| key == "meetingId")
+    } else {
+        false
+    };
     if url.scheme() != "https"
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
-        || !(host == "teams.microsoft.com"
-            || host == "teams.live.com"
-            || host == "teams.cloud.microsoft")
-        || !(url.path().starts_with("/meet/") || url.path().starts_with("/l/meetup-join/"))
+        || !supported
     {
-        return Err("Enter a Microsoft Teams meeting link".into());
+        return Err(INVALID.into());
     }
     Ok(url)
 }
 
 #[tauri::command]
-pub async fn open_teams_link(meeting_url: String) -> Result<(), String> {
-    let url = meeting_link(&meeting_url)?;
-    let status = tokio::process::Command::new("/usr/bin/open")
-        .arg(url.as_str())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await
-        .map_err(|_| "Couldn't open the Teams link")?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| "Couldn't open the Teams link".into())
-}
-
-#[tauri::command]
-pub async fn start_teams_call(
+pub async fn start_meeting_call(
     app: AppHandle,
     state: State<'_, Desktop>,
     meeting_url: String,
@@ -239,7 +197,7 @@ pub async fn start_teams_call(
         )
         .await?;
     if remote.status == "failed" {
-        return Err("The hosted service could not start the Teams bot".into());
+        return Err("Couldn't join that meeting".into());
     }
     let api = &state.backend.api;
     let linked = attach(api, &hosted, &remote.id).await?;
@@ -259,7 +217,7 @@ pub async fn start_teams_call(
 }
 
 #[tauri::command]
-pub async fn resume_teams_call(
+pub async fn resume_meeting_call(
     app: AppHandle,
     state: State<'_, Desktop>,
     conversation_id: i64,
@@ -273,7 +231,7 @@ pub async fn resume_teams_call(
         .await?;
     let hosted = Hosted::new().await?;
     if link.origin != hosted.connection.base_url {
-        return Err("Reconnect the hosted service used for this conversation".into());
+        return Err("This call was joined through a different meeting service".into());
     }
     let linked = attach(api, &hosted, &link.remote_id).await?;
     *active = Some(
@@ -300,7 +258,7 @@ fn ensure_idle(active: Option<&Call>) -> Result<(), String> {
 
 async fn attach(api: &Api, hosted: &Hosted, remote_id: &str) -> Result<Conversation, String> {
     if uuid::Uuid::parse_str(remote_id).is_err() {
-        return Err("The hosted service returned an invalid capture ID".into());
+        return Err("The meeting service returned an invalid capture ID".into());
     }
     api.local_action(
         "teams/link",
@@ -323,7 +281,7 @@ async fn spawn(
     let task = tokio::spawn(async move {
         let result = stream(&app, &api, &hosted, id, &remote_id, stopped, updates).await;
         if let Err(err) = &result {
-            show_status(&app, "teams", "warning", Some(err.clone()));
+            show_status(&app, "meeting", "warning", Some(err.clone()));
         }
         let finished = api.finish_conversation(id, result.is_err()).await;
         crate::calls::after_call(&app, &api, id);
@@ -350,7 +308,7 @@ async fn stream(
     loop {
         tokio::select! {
             request = &mut stop, if stop_deadline.is_none() => {
-                request.map_err(|_| "The local Teams connection closed")?;
+                request.map_err(|_| "The meeting connection closed")?;
                 let stopped: RemoteCapture = hosted.request(Method::POST, &format!("{captures}/stop"), Some(json!({}))).await?;
                 if stopped.id != remote_id {
                     return Err("The hosted service changed the capture ID".into());
@@ -361,14 +319,14 @@ async fn stream(
                 let page: Page = match hosted.request(Method::GET, &format!("{captures}/turns?after={cursor}"), None).await {
                     Ok(page) => page,
                     Err(error) if stop_deadline.is_none() => {
-                        show_status(app,"teams","reconnecting",Some(error));
+                        show_status(app,"meeting","reconnecting",Some(error));
                         next.reset_after(Duration::from_secs(3));
                         continue;
                     }
                     Err(error) => return Err(error),
                 };
                 if page.status != last_status {
-                    show_status(app, "teams", state_label(&page.status), None);
+                    show_status(app, "meeting", state_label(&page.status), None);
                     last_status = page.status.clone();
                 }
                 let page_count = page.turns.len();
@@ -387,7 +345,7 @@ async fn stream(
                         // A terminal status webhook can arrive ahead of the final transcript.
                         final_polls = if page_count == 0 { final_polls + 1 } else { 0 };
                         if final_polls >= 3 {
-                            return if page.status == "stopped" { Ok(()) } else { Err("The hosted Teams bot ended with an error".into()) };
+                            return if page.status == "stopped" { Ok(()) } else { Err("Clueless left the meeting because of an error".into()) };
                         }
                     } else {
                         final_polls = 0;
@@ -422,5 +380,42 @@ impl Api {
             "source": "system", "item_id": format!("hosted:{}", turn.id), "text": turn.text,
             "speaker":turn.participant, "participant_id":turn.participant_id.map(|id| id.to_string()),
         })).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::meeting_link;
+
+    #[test]
+    fn accepts_links_from_supported_platforms() {
+        for link in [
+            "https://us02web.zoom.us/j/81234567890?pwd=abc",
+            "https://zoom.us/j/81234567890",
+            "https://meet.google.com/abc-defg-hij",
+            "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0",
+            "https://teams.live.com/meet/9876543210",
+            "https://acme.webex.com/meet/jordan",
+            "https://meet.goto.com/123456789",
+            "https://app.gotomeeting.com/?meetingId=123456789",
+        ] {
+            assert!(meeting_link(link).is_ok(), "{link}");
+        }
+    }
+
+    #[test]
+    fn rejects_other_links() {
+        for link in [
+            "http://zoom.us/j/1",
+            "https://zoom.us/",
+            "https://evilzoom.us/j/1",
+            "https://meet.google.com/",
+            "https://teams.microsoft.com/",
+            "https://example.com/j/1",
+            "https://user:pw@meet.google.com/abc-defg-hij",
+            "not a link",
+        ] {
+            assert!(meeting_link(link).is_err(), "{link}");
+        }
     }
 }

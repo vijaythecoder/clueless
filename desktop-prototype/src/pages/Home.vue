@@ -9,16 +9,14 @@ import { callTitle, day, duration, message } from '../util';
 const props = defineProps<{ active: ActiveCall | null }>();
 const emit = defineEmits<{ started: [call: Conversation]; resume: []; open: [route: Route] }>();
 
-const teamsHosts = new Set(['teams.microsoft.com', 'teams.live.com', 'teams.microsoft.us', 'teams.cloud.microsoft']);
 const playbookKey = 'clueless-playbook';
 
-const mode = ref<'mac' | 'teams'>('mac');
+const mode = ref<'mac' | 'link'>('mac');
 const meetingUrl = ref('');
 const playbooks = ref<Playbook[]>([]);
 const playbookId = ref('');
 const calls = ref<Conversation[]>([]);
 const todos = ref<Todo[]>([]);
-const teamsReady = ref(false);
 const starting = ref(false);
 const error = ref('');
 
@@ -34,7 +32,7 @@ const openByCall = computed(() => {
 const validMeeting = computed(() => {
     try {
         const url = new URL(meetingUrl.value.trim());
-        return url.protocol === 'https:' && teamsHosts.has(url.hostname) && url.pathname !== '/';
+        return url.protocol === 'https:' && !!url.hostname;
     } catch {
         return false;
     }
@@ -43,7 +41,7 @@ const canStart = computed(
     () =>
         !starting.value &&
         !!playbookId.value &&
-        (mode.value === 'mac' || (teamsReady.value && validMeeting.value)),
+        (mode.value === 'mac' || validMeeting.value),
 );
 
 watch(playbookId, (id) => {
@@ -67,9 +65,8 @@ async function load() {
         invoke<{ playbooks: Playbook[] }>('playbooks', { request: { action: 'list' } }),
         invoke<Conversation[]>('list_conversations'),
         invoke<{ todos: Todo[] }>('todos', { request: { action: 'list' } }),
-        invoke<{ base_url: string; configured: boolean }>('teams_connection'),
     ]);
-    const [list, history, todoList, teams] = results;
+    const [list, history, todoList] = results;
     if (list.status === 'fulfilled') {
         playbooks.value = list.value.playbooks;
         let saved = '';
@@ -83,7 +80,6 @@ async function load() {
     } else error.value = message(list.reason);
     if (history.status === 'fulfilled') calls.value = history.value;
     if (todoList.status === 'fulfilled') todos.value = todoList.value.todos;
-    if (teams.status === 'fulfilled') teamsReady.value = teams.value.configured;
 }
 
 async function start() {
@@ -98,7 +94,7 @@ async function start() {
         const call =
             mode.value === 'mac'
                 ? await invoke<Conversation>('start_call', { playbookId: playbookId.value })
-                : await invoke<Conversation>('start_teams_call', {
+                : await invoke<Conversation>('start_meeting_call', {
                       meetingUrl: meetingUrl.value.trim(),
                       playbookId: playbookId.value,
                   });
@@ -151,19 +147,19 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
                     <span>This Mac <span class="muted">— microphone and system audio</span></span>
                 </label>
                 <label class="check">
-                    <input v-model="mode" type="radio" name="mode" value="teams" />
-                    <span>Teams meeting <span class="muted">— joins with named participants</span></span>
+                    <input v-model="mode" type="radio" name="mode" value="link" />
+                    <span>A meeting link <span class="muted">— Clueless joins and names each speaker</span></span>
                 </label>
             </fieldset>
 
-            <div v-if="mode === 'teams' && teamsReady" class="field">
+            <div v-if="mode === 'link'" class="field">
                 <label for="meeting" class="label quiet">Meeting link</label>
                 <input
                     id="meeting"
                     v-model="meetingUrl"
                     class="input"
                     type="url"
-                    placeholder="https://teams.microsoft.com/l/meetup-join/…"
+                    placeholder="Paste a Zoom, Google Meet, Teams, Webex or GoTo link"
                     autocomplete="off"
                 />
             </div>
@@ -180,20 +176,14 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
 
             <div class="go">
                 <button type="button" class="primary lg" :disabled="!canStart" @click="start">
-                    {{ starting ? 'Starting…' : mode === 'teams' ? 'Join and listen' : 'Start listening' }}
+                    {{ starting ? 'Starting…' : mode === 'link' ? 'Join and listen' : 'Start listening' }}
                     <span class="k">⌘↵</span>
                 </button>
                 <span class="note">Hidden from screen share</span>
             </div>
 
             <p v-if="error" class="err">{{ error }}</p>
-            <p v-if="mode === 'teams' && !teamsReady" class="muted setup">
-                Teams capture isn’t set up yet.
-                <button type="button" class="link" @click="emit('open', { name: 'settings', section: 'teams' })">
-                    Set it up
-                </button>
-            </p>
-        </section>
+       </section>
 
         <section aria-label="Recent calls">
             <div class="headrow">
@@ -275,9 +265,6 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
 .note {
     font-size: 13px;
     color: var(--t2);
-}
-.setup {
-    font-size: 14px;
 }
 .todos-title {
     margin-bottom: 16px;
