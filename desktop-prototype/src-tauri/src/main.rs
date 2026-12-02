@@ -7,6 +7,7 @@ mod sales_tools;
 mod settings;
 mod meeting;
 mod transcribe;
+mod update;
 
 use std::{
     process::Stdio,
@@ -310,6 +311,7 @@ fn main() {
         .install_default()
         .expect("Couldn't initialize TLS for OpenAI transcription");
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             let backend = Backend::start(&data).map_err(std::io::Error::other)?;
@@ -318,6 +320,8 @@ fn main() {
                 call: Mutex::new(None),
                 live: Mutex::new(None),
             });
+            app.manage(update::Ready::default());
+            update::spawn(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -348,6 +352,8 @@ fn main() {
             settings::remove_openai_key,
             meeting::start_meeting_call,
             meeting::resume_meeting_call,
+            update::update_ready,
+            update::restart_to_update,
             start_call,
             stop_call,
             toggle_mini

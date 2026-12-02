@@ -15,6 +15,8 @@ import { reviewing } from './util';
 const route = ref<Route>({ name: 'home' });
 const active = ref<ActiveCall | null>(null);
 const showLive = ref(false);
+const update = ref<string | null>(null);
+const updateError = ref('');
 const unlisteners: UnlistenFn[] = [];
 
 function go(next: Route) {
@@ -43,6 +45,15 @@ const nav: { name: 'home' | 'calls' | 'playbooks' | 'settings'; label: string }[
     { name: 'settings', label: 'Settings' },
 ];
 
+async function restartToUpdate() {
+    updateError.value = '';
+    try {
+        await invoke('restart_to_update');
+    } catch (cause) {
+        updateError.value = String(cause);
+    }
+}
+
 function navOn(name: string) {
     return route.value.name === name || (name === 'calls' && route.value.name === 'call');
 }
@@ -53,7 +64,9 @@ onMounted(async () => {
         await listen<{ conversation_id: number; review: Review | null }>('desktop-review', ({ payload }) => {
             reviewing.delete(payload.conversation_id);
         }),
+        await listen<string>('desktop-update-ready', ({ payload }) => (update.value = payload)),
     );
+    update.value = await invoke<string | null>('update_ready').catch(() => null);
     try {
         const call = await invoke<ActiveCall | null>('active_call');
         if (call) {
@@ -81,6 +94,15 @@ onUnmounted(() => unlisteners.forEach((stop) => stop()));
             <button type="button" class="wordmark" @click="go({ name: 'home' })">Clueless</button>
             <button v-if="active" type="button" class="text sm back-live" @click="showLive = true">
                 <span class="live-dot" aria-hidden="true"></span>Back to the call
+            </button>
+            <button
+                v-if="update"
+                type="button"
+                class="text sm update"
+                :title="updateError || `Clueless ${update} is installed. Restart to start using it.`"
+                @click="restartToUpdate"
+            >
+                Restart to update
             </button>
             <nav class="mainnav" aria-label="Main" data-tauri-drag-region>
                 <button
@@ -120,5 +142,12 @@ onUnmounted(() => unlisteners.forEach((stop) => stop()));
 <style scoped>
 .back-live {
     color: var(--t1);
+}
+.update {
+    margin-left: auto;
+    color: var(--accent);
+}
+.update + .mainnav {
+    margin-left: 0;
 }
 </style>
