@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>com.clueless.desktop-prototype.audio</string>
+    <string>com.clueless.app.audio</string>
     <key>CFBundleName</key>
     <string>Clueless Audio Capture</string>
     <key>NSMicrophoneUsageDescription</key>

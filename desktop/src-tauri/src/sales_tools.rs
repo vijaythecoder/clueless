@@ -7,7 +7,7 @@ use tokio::sync::Mutex;
 
 use crate::{Desktop, backend::Api};
 
-const KEYCHAIN_SERVICE: &str = "com.clueless.local-rust-prototype.sales-tools";
+const KEYCHAIN_SERVICE: &str = "com.clueless.app.sales-tools";
 const KEYCHAIN_ITEM_NOT_FOUND: i32 = -25300;
 static CONFIG_LOCK: Mutex<()> = Mutex::const_new(());
 

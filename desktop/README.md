@@ -1,6 +1,6 @@
-# Clueless v2 for macOS
+# Clueless for macOS
 
-Clueless v2 bundles Vue, a Tauri Rust recorder, a native macOS audio helper, and a Laravel Rust 0.1.4 service backed by SQLite. Tauri launches the service on authenticated loopback. Each finalized turn commits before it appears in the window. Relaunching after an unexpected quit marks the call Interrupted and opens its saved turns in the original conversation.
+Clueless bundles Vue, a Tauri Rust recorder, a native macOS audio helper, and a Laravel Rust 0.1.4 service backed by SQLite. Tauri launches the service on authenticated loopback. Each finalized turn commits before it appears in the window. Relaunching after an unexpected quit marks the call Interrupted and opens its saved turns in the original conversation.
 
 ## Build the desktop app
 
@@ -11,7 +11,7 @@ npm ci
 ./build-local.sh
 ```
 
-The bundle is at `src-tauri/target/debug/bundle/macos/Clueless v2.app`. `./build-local.sh --release` makes a signed release `.app` and `.dmg` instead; see [Releasing Clueless](../.github/workflows/RELEASE_WORKFLOW.md) for signing, notarization and auto-update. It keeps the earlier Rust prototype’s bundle identifier and data directory. Quit the earlier Rust prototype before opening v2. The legacy NativePHP app can run separately.
+The bundle is at `src-tauri/target/debug/bundle/macos/Clueless.app`. `./build-local.sh --release` makes a signed release `.app` and `.dmg` instead; see [Releasing Clueless](../.github/workflows/RELEASE_WORKFLOW.md) for signing, notarization and auto-update. It uses the bundle identifier `com.clueless.app`, the same as the v1 NativePHP app it replaces, and keeps its data in `~/Library/Application Support/com.clueless.app`. Settings → General can import calls from v1.
 
 Open **Settings** to configure the OpenAI key in macOS Keychain. Launches can also supply `OPENAI_API_KEY` in the app environment. History and editing work without a key. Grant Clueless microphone and screen/system-audio access in macOS privacy settings before using both sources. See [Tauri’s macOS bundle guide](https://v2.tauri.app/distribute/macos-application-bundle/).
 

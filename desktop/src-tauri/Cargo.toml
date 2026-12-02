@@ -1,6 +1,6 @@
 [package]
-name = "clueless-desktop-prototype"
-version = "0.1.0"
+name = "clueless"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false

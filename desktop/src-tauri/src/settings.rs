@@ -7,7 +7,7 @@ use reqwest::{
 use serde::Serialize;
 
 const OPENAI_ACCOUNT: &str = "openai-api-key";
-const KEYCHAIN_SERVICE: &str = "com.clueless.local-rust-prototype";
+const KEYCHAIN_SERVICE: &str = "com.clueless.app";
 const KEYCHAIN_ITEM_NOT_FOUND: i32 = -25300;
 
 #[derive(Serialize)]

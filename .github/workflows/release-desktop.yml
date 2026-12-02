@@ -1,6 +1,6 @@
 name: Release desktop app
 
-# Builds the Tauri app in desktop-prototype/, signs it with the Developer ID
+# Builds the Tauri app in desktop/, signs it with the Developer ID
 # certificate, notarizes it, and uploads it to a draft GitHub release.
 # Push a tag such as v2.0.0 (matching tauri.conf.json) to run it, then review
 # and publish the draft. Publishing makes latest.json live for auto-update.
@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 60
     defaults:
       run:
-        working-directory: desktop-prototype
+        working-directory: desktop
     steps:
       - uses: actions/checkout@v4
 
@@ -41,15 +41,15 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: desktop-prototype/package-lock.json
+          cache-dependency-path: desktop/package-lock.json
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            desktop-prototype/backend -> target
-            desktop-prototype/src-tauri -> target
+            desktop/backend -> target
+            desktop/src-tauri -> target
 
       - name: Install frontend dependencies
         run: npm ci

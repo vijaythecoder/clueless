@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Clueless v2",
-  "version": "0.2.0",
-  "identifier": "com.clueless.local-rust-prototype",
+  "productName": "Clueless",
+  "version": "2.0.0",
+  "identifier": "com.clueless.app",
   "build": {
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"

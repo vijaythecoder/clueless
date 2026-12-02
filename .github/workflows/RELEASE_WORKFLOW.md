@@ -1,12 +1,12 @@
 # Releasing Clueless
 
-Releases of the desktop app come from `release-desktop.yml`. It builds the Tauri app in `desktop-prototype/`, signs it with the Developer ID certificate, notarizes it with Apple, and uploads it to a **draft** GitHub release.
+Releases of the desktop app come from `release-desktop.yml`. It builds the Tauri app in `desktop/`, signs it with the Developer ID certificate, notarizes it with Apple, and uploads it to a **draft** GitHub release.
 
 The old NativePHP app (`release.yml`) no longer releases on every push to `main`. Run it by hand from the Actions tab only if you need to rebuild a v1 release.
 
 ## Cut a release
 
-1. Set the new version in `desktop-prototype/src-tauri/tauri.conf.json`, for example `2.0.0`.
+1. Set the new version in `desktop/src-tauri/tauri.conf.json`, for example `2.0.0`.
 2. Commit and push to `main`.
 3. Tag the commit and push the tag. The tag must be `v` followed by that version:
 
@@ -63,7 +63,7 @@ base64 -i cert.p12 -o cert.txt
 ## Build a release locally
 
 ```bash
-cd desktop-prototype
+cd desktop
 APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build-local.sh --release
 ```
 

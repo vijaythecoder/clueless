@@ -349,8 +349,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "clueless-desktop-prototype"
-version = "0.1.0"
+name = "clueless"
+version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",

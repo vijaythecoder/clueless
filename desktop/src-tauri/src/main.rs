@@ -359,5 +359,5 @@ fn main() {
             toggle_mini
         ])
         .run(tauri::generate_context!())
-        .expect("Couldn't start Clueless v2");
+        .expect("Couldn't start Clueless");
 }
