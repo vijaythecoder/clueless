@@ -571,28 +571,14 @@ async fn stored_token(api: &Api, label: &Value, url: &str) -> Result<Option<Stri
     }
 }
 
-/// MCP servers mark tools that never change anything with `readOnlyHint`. Without a
-/// hint, only plainly named lookups count as read-only.
+/// Only tools their server explicitly marks `readOnlyHint: true`, and doesn't also
+/// mark destructive, run live during calls. Names prove nothing (`get_or_create_*`),
+/// so every other tool waits for the user's confirmation after the call.
 fn read_only(tool: &Value) -> bool {
     let annotations = &tool["annotations"];
-    for key in ["readOnlyHint", "read_only_hint", "read_only"] {
-        if let Some(hint) = annotations[key].as_bool() {
-            return hint;
-        }
-    }
-    let name = tool["name"]
-        .as_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    [
-        "get", "list", "search", "find", "read", "fetch", "lookup", "query", "describe",
-    ]
-    .iter()
-    .any(|verb| {
-        name == *verb
-            || name.starts_with(&format!("{verb}_"))
-            || name.starts_with(&format!("{verb}-"))
-    })
+    let hint = |keys: &[&str]| keys.iter().find_map(|key| annotations[*key].as_bool());
+    hint(&["readOnlyHint", "read_only_hint", "read_only"]) == Some(true)
+        && hint(&["destructiveHint", "destructive_hint", "destructive"]) != Some(true)
 }
 
 async fn configs(api: &Api) -> Result<Vec<Config>, String> {
@@ -693,4 +679,25 @@ async fn clear_token(config: &Config) -> Result<(), String> {
     })
     .await
     .map_err(|_| "The macOS Keychain request did not complete")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_only;
+    use serde_json::json;
+
+    #[test]
+    fn only_explicit_read_only_hints_run_live() {
+        assert!(read_only(
+            &json!({"name":"lookup","annotations":{"readOnlyHint":true}})
+        ));
+        assert!(!read_only(&json!({"name":"get_account"})));
+        assert!(!read_only(
+            &json!({"name":"search","annotations":{"readOnlyHint":false}})
+        ));
+        assert!(!read_only(&json!({
+            "name":"get_or_create",
+            "annotations":{"readOnlyHint":true,"destructiveHint":true}
+        })));
+    }
 }

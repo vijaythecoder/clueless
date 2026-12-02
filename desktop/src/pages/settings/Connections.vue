@@ -321,7 +321,7 @@ onUnmounted(() => {
                     {{ finding ? 'Looking for tools…' : form.tools ? 'Check tools again' : 'Find tools' }}
                 </button>
                 <p class="hint">
-                    Read-only tools run on their own during calls. Tools that make changes never run live — Clueless offers them as to-dos after the call.
+                    Tools their server marks read-only run on their own during calls. Every other tool never runs live — Clueless offers it as a to-do after the call.
                 </p>
             </div>
 

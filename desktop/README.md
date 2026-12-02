@@ -30,7 +30,7 @@ Set `CLUELESS_MICROPHONE_ONLY=1` in the app process environment to capture only 
 
 ## Joining a meeting by link
 
-There's nothing to set up in the app. Paste a meeting link on Home and Clueless joins the meeting through the separate [Laravel Rust hosted service](../hosted/README.md), so every line comes with the speaker's name. The service address and control token come from `CLUELESS_HOSTED_URL` and `CLUELESS_HOSTED_CONTROL_TOKEN`. They're read from the app's environment at run time, or baked in when those variables are set at build time. A build without them says joining by link isn't available. The hosted service needs Postgres, provider credentials, and a public HTTPS webhook.
+Paste a meeting link on Home and Clueless joins the meeting through the separate [Laravel Rust hosted service](../hosted/README.md), so every line comes with the speaker's name. The service address and control token come from `CLUELESS_HOSTED_URL` and `CLUELESS_HOSTED_CONTROL_TOKEN` in the app's environment at run time. They're never compiled into a build: the token controls the service's bot account, so anyone who could pull it out of a downloaded app could run bots and read transcripts on that account. Without them, the app says joining by link isn't available. The hosted service needs Postgres, provider credentials, and a public HTTPS webhook.
 
 ## Development checks
 

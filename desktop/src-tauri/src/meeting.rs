@@ -1,6 +1,7 @@
 //! Joins a meeting from its link through the capture service and streams the
-//! named transcript into a local call. Nothing is set up by the user: the service
-//! comes from the environment at run time, or from values baked in at build time.
+//! named transcript into a local call. The service address and control token
+//! come from the app's environment at run time. They're never compiled into a
+//! build, because the token controls the service's bot account.
 
 use std::time::Duration;
 
@@ -55,12 +56,8 @@ struct Hosted {
 }
 
 fn connection() -> Result<Option<Connection>, String> {
-    let base_url = std::env::var("CLUELESS_HOSTED_URL")
-        .ok()
-        .or_else(|| option_env!("CLUELESS_HOSTED_URL").map(str::to_owned));
-    let access_token = std::env::var("CLUELESS_HOSTED_CONTROL_TOKEN")
-        .ok()
-        .or_else(|| option_env!("CLUELESS_HOSTED_CONTROL_TOKEN").map(str::to_owned));
+    let base_url = std::env::var("CLUELESS_HOSTED_URL").ok();
+    let access_token = std::env::var("CLUELESS_HOSTED_CONTROL_TOKEN").ok();
     let (Some(base_url), Some(access_token)) = (base_url, access_token) else {
         return Ok(None);
     };
@@ -101,7 +98,7 @@ fn validate_token(token: &str) -> Result<(), String> {
 impl Hosted {
     async fn new() -> Result<Self, String> {
         let connection =
-            connection()?.ok_or("Joining meetings by link isn't available in this build")?;
+            connection()?.ok_or("Joining meetings by link isn't set up on this Mac")?;
         let http = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
