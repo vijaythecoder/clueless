@@ -178,22 +178,37 @@ fn meeting_link(meeting_url: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+/// The name other participants see when Clueless joins. Blank means the
+/// hosted service's default.
+fn bot_name(input: Option<&str>) -> Result<Option<String>, String> {
+    let name = input.map(str::trim).unwrap_or_default();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if name.chars().count() > 100 || name.chars().any(char::is_control) {
+        return Err("Use a meeting name of up to 100 characters".into());
+    }
+    Ok(Some(name.to_owned()))
+}
+
 #[tauri::command]
 pub async fn start_meeting_call(
     app: AppHandle,
     state: State<'_, Desktop>,
     meeting_url: String,
+    bot_name: Option<String>,
     playbook_id: Option<String>,
 ) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     ensure_idle(active.as_ref())?;
     let url = meeting_link(&meeting_url)?;
+    let bot_name = self::bot_name(bot_name.as_deref())?;
     let hosted = Hosted::new().await?;
     let remote: RemoteCapture = hosted
         .request(
             Method::POST,
             "/captures",
-            Some(json!({"meeting_url":url.as_str()})),
+            Some(json!({"meeting_url":url.as_str(),"bot_name":bot_name})),
         )
         .await?;
     if remote.status == "failed" {
@@ -385,7 +400,19 @@ impl Api {
 
 #[cfg(test)]
 mod tests {
-    use super::meeting_link;
+    use super::{bot_name, meeting_link};
+
+    #[test]
+    fn bot_name_is_optional_trimmed_and_limited() {
+        assert_eq!(bot_name(None).unwrap(), None);
+        assert_eq!(bot_name(Some("  ")).unwrap(), None);
+        assert_eq!(
+            bot_name(Some(" Jordan's notetaker ")).unwrap().as_deref(),
+            Some("Jordan's notetaker")
+        );
+        assert!(bot_name(Some(&"a".repeat(101))).is_err());
+        assert!(bot_name(Some("Tab\there")).is_err());
+    }
 
     #[test]
     fn accepts_links_from_supported_platforms() {

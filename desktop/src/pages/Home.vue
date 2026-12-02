@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
 import TodoList from '../components/TodoList.vue';
+import { defaultMeetingName, getMeetingName } from '../meetingName';
 import type { ActiveCall, Conversation, Playbook, Route, Todo } from '../types';
 import { callTitle, day, duration, message } from '../util';
 
@@ -13,6 +14,7 @@ const playbookKey = 'clueless-playbook';
 
 const mode = ref<'mac' | 'link'>('mac');
 const meetingUrl = ref('');
+const meetingName = getMeetingName();
 const playbooks = ref<Playbook[]>([]);
 const playbookId = ref('');
 const calls = ref<Conversation[]>([]);
@@ -96,6 +98,7 @@ async function start() {
                 ? await invoke<Conversation>('start_call', { playbookId: playbookId.value })
                 : await invoke<Conversation>('start_meeting_call', {
                       meetingUrl: meetingUrl.value.trim(),
+                      botName: meetingName || null,
                       playbookId: playbookId.value,
                   });
         emit('started', call);
@@ -162,6 +165,12 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
                     placeholder="Paste a Zoom, Google Meet, Teams, Webex or GoTo link"
                     autocomplete="off"
                 />
+                <p class="joins">
+                    Joins as “{{ meetingName || defaultMeetingName }}”
+                    <button type="button" class="text sm" @click="emit('open', { name: 'settings', section: 'general' })">
+                        Change
+                    </button>
+                </p>
             </div>
 
             <div class="field">
@@ -255,6 +264,14 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
 }
 .field .input[type='url'] {
     max-width: 520px;
+}
+.joins {
+    margin: 8px 0 0;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 13px;
+    color: var(--t2);
 }
 .go {
     display: flex;

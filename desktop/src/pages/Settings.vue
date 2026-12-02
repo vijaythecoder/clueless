@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { onMounted, ref, watch } from 'vue';
 
 import { getAppearance, setAppearance, type Appearance } from '../appearance';
+import { defaultMeetingName, getMeetingName, meetingNameLimit, setMeetingName } from '../meetingName';
 import type { SettingsSection } from '../types';
 import { message } from '../util';
 import Connections from './settings/Connections.vue';
@@ -46,6 +47,10 @@ async function importHistory() {
         importing.value = false;
     }
 }
+
+// General — name in meetings
+const meetingName = ref(getMeetingName());
+watch(meetingName, (value) => setMeetingName(value));
 
 // OpenAI
 type KeySource = 'keychain' | 'environment' | 'missing';
@@ -117,6 +122,20 @@ onMounted(async () => {
                 <h1 class="h1">General</h1>
                 <p class="lede">Clueless runs on this Mac. Calls, playbooks and notes are stored locally.</p>
             </div>
+            <section aria-label="Name in meetings">
+                <label for="meeting-name" class="h2 tight block">Name in meetings</label>
+                <p class="sub">When Clueless joins a meeting by link, other people see it under this name.</p>
+                <input
+                    id="meeting-name"
+                    v-model="meetingName"
+                    class="input name"
+                    type="text"
+                    :maxlength="meetingNameLimit"
+                    :placeholder="defaultMeetingName"
+                    autocomplete="off"
+                />
+                <p class="hint">Leave it blank to use “{{ defaultMeetingName }}”. Applies to the next meeting you join.</p>
+            </section>
             <section aria-label="Import">
                 <h2 class="h2 tight">Bring over your old calls</h2>
                 <p class="sub">Imports calls, transcripts and templates from Clueless 1 on this Mac. Templates become playbooks. Running it again skips what’s already here.</p>
@@ -226,6 +245,12 @@ onMounted(async () => {
     font-size: 13px;
     line-height: 1.55;
     color: var(--t3);
+}
+.block {
+    display: block;
+}
+.name {
+    max-width: 320px;
 }
 .form {
     display: flex;

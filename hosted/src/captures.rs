@@ -89,13 +89,13 @@ impl Control {
         }
     }
 
-    async fn create(&self, meeting_url: &Url, capture: &Capture) -> CreateOutcome {
+    async fn create(&self, meeting_url: &Url, capture: &Capture, bot_name: &str) -> CreateOutcome {
         let result = self.client.post(&self.endpoint)
             .header("Authorization", &self.key)
             .accept_json()
             .json(json!({
                 "meeting_url": meeting_url.as_str(),
-                "bot_name": "Clueless Copilot",
+                "bot_name": bot_name,
                 "metadata": {
                     "clueless_capture_id": capture.id,
                     "clueless_idempotency_key": capture.provider_key
@@ -225,6 +225,24 @@ enum CreateOutcome {
 #[serde(deny_unknown_fields)]
 struct StartInput {
     meeting_url: String,
+    #[serde(default)]
+    bot_name: Option<String>,
+}
+
+const DEFAULT_BOT_NAME: &str = "Clueless";
+
+/// The name other participants see when the bot joins. A missing or blank name
+/// falls back to the default; anything longer than 100 characters or holding
+/// control characters is rejected.
+fn bot_name(input: Option<&str>) -> Result<String, StatusCode> {
+    let name = input.map(str::trim).unwrap_or_default();
+    if name.is_empty() {
+        return Ok(DEFAULT_BOT_NAME.to_owned());
+    }
+    if name.chars().count() > 100 || name.chars().any(char::is_control) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(name.to_owned())
 }
 
 #[derive(Serialize)]
@@ -267,6 +285,7 @@ pub(crate) async fn start(
     }
     let input: StartInput = serde_json::from_slice(bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
     let (meeting_url, key) = meeting_identity(&input.meeting_url)?;
+    let bot_name = bot_name(input.bot_name.as_deref())?;
     let store = store::connection().map_err(database_error)?;
     let row = store
         .query(
@@ -288,7 +307,7 @@ pub(crate) async fn start(
     let capture = Capture::from_row(row).map_err(database_error)?;
 
     if reserved {
-        match control.create(&meeting_url, &capture).await {
+        match control.create(&meeting_url, &capture, &bot_name).await {
             CreateOutcome::Bound(bot) => {
                 if let Some(bound) = bind(&store, &capture.id, &capture.provider_key, &bot)
                     .await
@@ -536,7 +555,11 @@ fn meeting_identity(raw: &str) -> Result<(Url, [u8; 32]), StatusCode> {
         host.as_str(),
         "teams.microsoft.com" | "teams.cloud.microsoft" | "teams.microsoft.us" | "teams.live.com"
     ) {
-        let host = if host == "teams.cloud.microsoft" { "teams.microsoft.com" } else { &host };
+        let host = if host == "teams.cloud.microsoft" {
+            "teams.microsoft.com"
+        } else {
+            &host
+        };
         (path.starts_with("/meet/") || path.starts_with("/l/meetup-join/"))
             .then(|| format!("{host}{path}"))
     } else if under("webex.com") {
@@ -557,4 +580,26 @@ fn meeting_identity(raw: &str) -> Result<(Url, [u8; 32]), StatusCode> {
     let key = Sha256::digest(stable.as_bytes()).into();
     url.set_fragment(None);
     Ok((url, key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_BOT_NAME, bot_name};
+
+    #[test]
+    fn bot_name_defaults_when_missing_or_blank() {
+        assert_eq!(bot_name(None).unwrap(), DEFAULT_BOT_NAME);
+        assert_eq!(bot_name(Some("   ")).unwrap(), DEFAULT_BOT_NAME);
+    }
+
+    #[test]
+    fn bot_name_is_trimmed_and_limited() {
+        assert_eq!(
+            bot_name(Some("  Jordan's notetaker ")).unwrap(),
+            "Jordan's notetaker"
+        );
+        assert_eq!(bot_name(Some(&"é".repeat(100))).unwrap(), "é".repeat(100));
+        assert!(bot_name(Some(&"a".repeat(101))).is_err());
+        assert!(bot_name(Some("Line\nbreak")).is_err());
+    }
 }

@@ -43,11 +43,11 @@ The test opens two concurrent connections before it sends any turns. It checks i
 
 The smoke test simulates Recall traffic for the preassigned bot and uses no provider credentials. The stream polls committed rows and uses turn IDs as cursors, so readers can catch up from Postgres after a disconnect. Turns include a nullable provider `participant_id`. Rows saved before that field was added return `null`.
 
-### Optional Teams bot control
+### Optional meeting bot control
 
 You can omit the preassigned meeting and its viewer tokens when only using dynamic control. The Recall signing secret is required in either mode. Configure the bot-status webhook in the Recall dashboard to use the same signed callback as the live transcript webhook for prompt updates when the bot leaves or fails. Status polling uses the provider API as a fallback.
 
-- `POST /captures` with JSON `{"meeting_url":"https://teams.microsoft.com/meet/…"}` returns `{id,status}`.
+- `POST /captures` with JSON `{"meeting_url":"https://teams.microsoft.com/meet/…","bot_name":"Jordan's notetaker"}` returns `{id,status}`. `bot_name` is optional and is the name other participants see. It defaults to `Clueless` and can be up to 100 characters.
 - `POST /captures/{id}/stop` requests that the bot leave and returns `{id,status}`.
 - `GET /captures/{id}/turns?after=0` returns `{turns,cursor,status}`.
 
