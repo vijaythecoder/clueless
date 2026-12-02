@@ -225,8 +225,7 @@ pub async fn start_teams_call(
     app: AppHandle,
     state: State<'_, Desktop>,
     meeting_url: String,
-    template_id: Option<String>,
-    sales_tools_enabled: Option<bool>,
+    playbook_id: Option<String>,
 ) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     ensure_idle(active.as_ref())?;
@@ -251,8 +250,8 @@ pub async fn start_teams_call(
             hosted,
             linked.id,
             remote.id,
-            template_id,
-            sales_tools_enabled.unwrap_or(false),
+            linked.created_at.clone(),
+            playbook_id,
         )
         .await,
     );
@@ -264,8 +263,7 @@ pub async fn resume_teams_call(
     app: AppHandle,
     state: State<'_, Desktop>,
     conversation_id: i64,
-    template_id: Option<String>,
-    sales_tools_enabled: Option<bool>,
+    playbook_id: Option<String>,
 ) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     ensure_idle(active.as_ref())?;
@@ -285,8 +283,8 @@ pub async fn resume_teams_call(
             hosted,
             linked.id,
             link.remote_id,
-            template_id,
-            sales_tools_enabled.unwrap_or(false),
+            linked.created_at.clone(),
+            playbook_id,
         )
         .await,
     );
@@ -317,19 +315,18 @@ async fn spawn(
     hosted: Hosted,
     id: i64,
     remote_id: String,
-    template_id: Option<String>,
-    sales_tools_enabled: bool,
+    started_at: String,
+    playbook_id: Option<String>,
 ) -> Call {
     let (stop, stopped) = oneshot::channel();
-    let updates =
-        crate::configured_coaching(&app, &api, id, template_id, sales_tools_enabled).await;
+    let updates = crate::live::start(&app, &api, id, started_at, playbook_id).await;
     let task = tokio::spawn(async move {
         let result = stream(&app, &api, &hosted, id, &remote_id, stopped, updates).await;
         if let Err(err) = &result {
             show_status(&app, "teams", "warning", Some(err.clone()));
         }
         let finished = api.finish_conversation(id, result.is_err()).await;
-        let _ = app.emit("desktop-call-ended", json!({"conversation_id": id}));
+        crate::calls::after_call(&app, &api, id);
         finished
     });
     Call { stop, task }

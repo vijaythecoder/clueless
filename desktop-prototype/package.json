@@ -9,6 +9,7 @@
     "check": "vue-tsc --noEmit"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.2.5",
     "@tauri-apps/api": "^2.9.0",
     "vue": "^3.5.13"
   },

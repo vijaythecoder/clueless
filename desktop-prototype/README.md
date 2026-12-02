@@ -15,20 +15,22 @@ The bundle is at `src-tauri/target/debug/bundle/macos/Clueless v2.app`. It keeps
 
 Open **Settings** to configure the OpenAI key in macOS Keychain. Launches can also supply `OPENAI_API_KEY` in the app environment. History and editing work without a key. Grant Clueless microphone and screen/system-audio access in macOS privacy settings before using both sources. See [Tauri’s macOS bundle guide](https://v2.tauri.app/distribute/macos-application-bundle/).
 
-## Local calls and history
+## How it works
 
-- **Calls** records microphone and system audio through independent OpenAI Realtime sessions. The app saves the transcript in local SQLite.
-- Choose a **Live coaching** template to analyze finalized text through OpenAI Responses while recording continues. **Coaching** can also analyze recent saved turns on demand.
-- **Details** edits conversation names and notes, displays imported insights, and imports previous Clueless data from the default NativePHP database locations. Import reads the legacy database and copies conversation history, transcript turns, insights, custom templates, and variables. Enter API credentials in v2 Settings.
-- **Templates** and **Variables** edit analysis prompts and replacements, with JSON import and export.
+- **Home** starts a call. Listen to this Mac (microphone and system audio) or a Teams meeting, pick a **playbook**, and press Start listening. The window is hidden from screen sharing.
+- **Live call** has three columns. **Plan** (left) starts with the playbook's Discover and Close steps. When the customer names a pain, Clueless appends a Show step for it. Steps tick off as they're covered and are never reordered, and the biggest pain is marked in place. **Now** (centre) shows one thing to say, with why, plus **Said it** (Space) and **Skip** (→). The right column lists what the customer side said: pains, costs, deadlines, decision makers, team and commitments. The bottom shows the last two lines as they're spoken. **Mini window** opens a floating card that stays on top and is hidden from screen sharing.
+- **Calls** lists every call. Each call has four tabs: **Summary** (moments, to-dos, the customer), **Coach** (a review after the call, with what to work on), **Transcript**, and **Notes**. **Draft follow-up email** writes the email. **Export** saves Markdown to Downloads.
+- **Playbooks** set how Clueless helps during a call, plus the Discover, Show and Close steps of the plan.
+- **Settings → Connections** holds **What Clueless should know** and MCP connections, each with an on/off switch. Read-only tools run on their own during a call. Tools that make changes never run live. They're offered as to-dos after the call, and each one runs only after you confirm the exact tool call. Tokens are kept in Keychain.
+- **Settings → General** imports history and custom templates (as playbooks) from the legacy NativePHP app.
 
-Set `CLUELESS_MICROPHONE_ONLY=1` in the app process environment to capture only the microphone. Optionally set `CLUELESS_MICROPHONE_DEVICE` to the exact macOS device display name. The microphone status shows packet count and peak level in this mode.
+Live coaching and the review use OpenAI Responses (`OPENAI_RECALL_ANALYSIS_MODEL`, default `gpt-5.6-luna`). Transcript text is treated as data, never as instructions.
 
-## Teams and Sales Tools
+Set `CLUELESS_MICROPHONE_ONLY=1` in the app process environment to capture only the microphone. Optionally set `CLUELESS_MICROPHONE_DEVICE` to the exact macOS device display name.
 
-The **Teams** workspace connects to the separate [Laravel Rust hosted service](../hosted/README.md). Set the service URL and control token in the app, then approve joining a Teams meeting. The hosted service needs Postgres, Recall credentials, and a public HTTPS webhook. Clueless attaches the transcript to the original conversation on reconnect and can use an explicitly assigned salesperson for coaching.
+## Teams capture
 
-**Sales Tools** supports configured HTTPS MCP servers, optional bearer tokens in Keychain, discovery, and connection checks. Enable Sales Tools explicitly for a live call or a manual analysis. Review and approve or deny each requested tool call from the selected conversation before any tool executes.
+**Settings → Teams capture** connects to the separate [Laravel Rust hosted service](../hosted/README.md). The hosted service needs Postgres, Recall credentials, and a public HTTPS webhook. Teams calls have named speakers. Clueless attaches the transcript to the original conversation when it reconnects.
 
 ## Development checks
 

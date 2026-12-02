@@ -37,7 +37,7 @@ async fn link(request: Request, token: Arc<[u8; 32]>) -> ApiResult<store::Conver
     let mut tx = database.begin().await.map_err(database_error)?;
     let existing = tx.query("UPDATE conversations SET status = 'recording', ended_at = NULL
         WHERE id = (SELECT conversation_id FROM teams_capture_links WHERE origin = ? AND remote_id = ?)
-        RETURNING id, created_at, title, status, 1 AS is_teams")
+        RETURNING id, created_at, title, status, 1 AS is_teams, ended_at, NULL AS playbook_id, NULL AS who")
         .bind(link.origin.clone()).bind(link.remote_id.clone()).select_one().await.map_err(database_error)?;
     let row = if let Some(row) = existing {
         row
@@ -45,7 +45,7 @@ async fn link(request: Request, token: Arc<[u8; 32]>) -> ApiResult<store::Conver
         let row = tx
             .query(
                 "INSERT INTO conversations (status) VALUES ('recording')
-            RETURNING id, created_at, title, status, 1 AS is_teams",
+            RETURNING id, created_at, title, status, 1 AS is_teams, NULL AS ended_at, NULL AS playbook_id, NULL AS who",
             )
             .select_one()
             .await

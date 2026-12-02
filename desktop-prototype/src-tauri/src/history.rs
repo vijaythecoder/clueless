@@ -30,7 +30,6 @@ pub struct ImportResult {
     turns: usize,
     insights: usize,
     templates: usize,
-    variables: usize,
 }
 
 #[tauri::command]

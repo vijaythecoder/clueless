@@ -53,6 +53,9 @@ struct Config {
     server_url: String,
     server_description: Option<String>,
     allowed_tools: Vec<String>,
+    /// Tools the server marks read-only. Only these run during a live call.
+    #[serde(default)]
+    read_only_tools: Vec<String>,
     #[serde(default)]
     is_enabled: bool,
 }
@@ -93,14 +96,16 @@ pub async fn handle(request: Request, token: Arc<[u8; 32]>) -> ApiResult<Value> 
         Action::Save { mut config } => {
             validate(&mut config)?;
             store.query(
-                "INSERT INTO desktop_sales_tools (server_label, name, server_url, server_description, allowed_tools, is_enabled)
-                 VALUES (?, ?, ?, ?, ?, ?)
+                "INSERT INTO desktop_sales_tools (server_label, name, server_url, server_description, allowed_tools, is_enabled, read_only_tools)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (server_label) DO UPDATE SET name = excluded.name, server_url = excluded.server_url,
                    server_description = excluded.server_description, allowed_tools = excluded.allowed_tools,
+                   read_only_tools = excluded.read_only_tools,
                    is_enabled = excluded.is_enabled, revision = desktop_sales_tools.revision + 1",
             )
             .bind(config.server_label).bind(config.name).bind(config.server_url).bind(config.server_description)
             .bind(json!(config.allowed_tools).to_string()).bind(config.is_enabled)
+            .bind(json!(config.read_only_tools).to_string())
             .statement().await.map_err(database_error)?;
             json!({"configs": configs(&store).await?})
         }
@@ -170,6 +175,11 @@ fn validate(config: &mut Config) -> Result<(), StatusCode> {
         normalized_url(config.server_url.trim()).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     config.allowed_tools.sort_unstable();
     config.allowed_tools.dedup();
+    config
+        .read_only_tools
+        .retain(|tool| config.allowed_tools.contains(tool));
+    config.read_only_tools.sort_unstable();
+    config.read_only_tools.dedup();
     if config.name.is_empty()
         || config.name.len() > 255
         || !valid_label(&config.server_label)
@@ -251,6 +261,7 @@ async fn configs(store: &store::Store) -> Result<Vec<Config>, StatusCode> {
 fn config_from_row(row: &SqliteRow) -> Result<Config, StatusCode> {
     let database_failure = |_| StatusCode::INTERNAL_SERVER_ERROR;
     let allowed_tools: String = row.try_get("allowed_tools").map_err(database_failure)?;
+    let read_only_tools: String = row.try_get("read_only_tools").map_err(database_failure)?;
     Ok(Config {
         config_id: row.try_get("config_id").map_err(database_failure)?,
         server_label: row.try_get("server_label").map_err(database_failure)?,
@@ -260,6 +271,8 @@ fn config_from_row(row: &SqliteRow) -> Result<Config, StatusCode> {
             .try_get("server_description")
             .map_err(database_failure)?,
         allowed_tools: serde_json::from_str(&allowed_tools)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        read_only_tools: serde_json::from_str(&read_only_tools)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         is_enabled: row.try_get("is_enabled").map_err(database_failure)?,
     })

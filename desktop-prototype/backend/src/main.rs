@@ -5,7 +5,6 @@ mod sales_tools;
 mod store;
 mod teams;
 mod templates;
-mod variables;
 
 use std::{env, fs::OpenOptions, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
@@ -180,31 +179,7 @@ fn main() -> ExitCode {
                 route.post("/templates", move |request: Request| {
                     templates::handle(request, template_credentials.clone())
                 });
-                let variable_credentials = credentials.clone();
-                route.post("/variables", move |request: Request| {
-                    variables::handle(request, variable_credentials.clone())
-                });
-                let coach_reads = credentials.clone();
-                route.get(
-                    "/conversations/{id}/coach",
-                    move |Params(id): Params<i64>, request: Request| {
-                        coach::list(id, request, coach_reads.clone())
-                    },
-                );
-                let coach_input = credentials.clone();
-                route.get(
-                    "/conversations/{id}/coach/input",
-                    move |Params(id): Params<i64>, request: Request| {
-                        coach::input(id, request, coach_input.clone())
-                    },
-                );
-                let coach_writes = credentials.clone();
-                route.post(
-                    "/conversations/{id}/coach",
-                    move |Params(id): Params<i64>, request: Request| {
-                        coach::save(id, request, coach_writes.clone())
-                    },
-                );
+                coach::routes(route, credentials.clone());
                 let finish_credentials = credentials.clone();
                 route.post(
                     "/conversations/{id}/finish",

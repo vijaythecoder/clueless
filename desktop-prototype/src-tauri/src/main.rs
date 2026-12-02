@@ -1,13 +1,12 @@
 mod backend;
-mod coach;
+mod calls;
 mod history;
+mod live;
 mod participants;
 mod sales_tools;
 mod settings;
 mod teams;
-mod templates;
 mod transcribe;
-mod variables;
 
 use std::{
     process::Stdio,
@@ -20,7 +19,7 @@ use std::{
 
 use backend::{Api, Backend, Conversation, Turn, sibling};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
@@ -30,6 +29,7 @@ use tokio::{
 struct Desktop {
     backend: Backend,
     call: Mutex<Option<Call>>,
+    live: Mutex<Option<live::LiveCall>>,
 }
 
 struct Call {
@@ -106,12 +106,11 @@ use settings::openai_api_key;
 async fn start_call(
     app: AppHandle,
     state: State<'_, Desktop>,
-    template_id: Option<String>,
-    sales_tools_enabled: Option<bool>,
+    playbook_id: Option<String>,
 ) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     if active.as_ref().is_some_and(|call| !call.task.is_finished()) {
-        return Err("A recording is already running".into());
+        return Err("A call is already running".into());
     }
     let key = openai_api_key().await?;
     let helper = sibling("clueless-audio").map_err(|_| "Couldn't locate the audio helper")?;
@@ -122,14 +121,8 @@ async fn start_call(
     let (stop, stopped) = oneshot::channel();
     let api = state.backend.api.clone();
     let id = conversation.id;
-    let coach_updates = configured_coaching(
-        &app,
-        &api,
-        id,
-        template_id,
-        sales_tools_enabled.unwrap_or(false),
-    )
-    .await;
+    let coach_updates =
+        live::start(&app, &api, id, conversation.created_at.clone(), playbook_id).await;
     let task = tokio::spawn(async move {
         let config = Capture {
             app,
@@ -143,52 +136,34 @@ async fn start_call(
         if let Err(error) = recording {
             show_status(&config.app, "call", "error", Some(error));
         }
+        calls::after_call(&config.app, &config.api, id);
         finish
     });
     *active = Some(Call { stop, task });
     Ok(conversation)
 }
 
-async fn configured_coaching(
-    app: &AppHandle,
-    api: &Api,
-    id: i64,
-    template_id: Option<String>,
-    sales_tools_enabled: bool,
-) -> Option<watch::Sender<()>> {
-    let template_id = template_id?;
-    let config = async {
-        let preset = coach::preset(api, &template_id, sales_tools_enabled).await?;
-        let key = openai_api_key().await?;
-        Ok::<_, String>((preset, key))
+/// The floating mini window: always on top and hidden from screen sharing.
+#[tauri::command]
+async fn toggle_mini(app: AppHandle) -> Result<serde_json::Value, String> {
+    if let Some(window) = app.get_webview_window("mini") {
+        window
+            .close()
+            .map_err(|_| "Couldn't close the mini window")?;
+        return Ok(serde_json::json!({"open": false}));
     }
-    .await;
-    let (preset, key) = match config {
-        Ok(config) => config,
-        Err(error) => {
-            show_status(app, "coach", "warning", Some(error));
-            return None;
-        }
-    };
-    let (updates, reader) = watch::channel(());
-    let record_usage = api.clone();
-    tokio::spawn(async move {
-        let _: Result<serde_json::Value, String> = record_usage
-            .local_action(
-                "templates",
-                &serde_json::json!({"action":"use","id":template_id}),
-            )
-            .await;
-    });
-    tokio::spawn(coach::run(
-        app.clone(),
-        api.clone(),
-        id,
-        preset,
-        key,
-        reader,
-    ));
-    Some(updates)
+    WebviewWindowBuilder::new(&app, "mini", WebviewUrl::App("index.html#mini".into()))
+        .title("Clueless")
+        .inner_size(380.0, 344.0)
+        .min_inner_size(320.0, 300.0)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .content_protected(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .build()
+        .map_err(|_| "Couldn't open the mini window")?;
+    Ok(serde_json::json!({"open": true}))
 }
 
 #[tauri::command]
@@ -341,23 +316,33 @@ fn main() {
             app.manage(Desktop {
                 backend,
                 call: Mutex::new(None),
+                live: Mutex::new(None),
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             list_conversations,
             list_turns,
-            coach::list_coach_runs,
-            coach::analyze_conversation,
             history::conversation_details,
             history::update_conversation,
             history::delete_conversation,
             history::import_legacy_history,
             participants::list_participants,
             participants::assign_salesperson,
-            sales_tools::sales_tools,
-            templates::templates,
-            variables::variables,
+            sales_tools::connections,
+            calls::playbooks,
+            calls::knowledge,
+            calls::save_knowledge,
+            calls::todos,
+            calls::run_todo,
+            calls::decide_todo,
+            calls::call_review,
+            calls::review_call,
+            calls::draft_followup,
+            calls::export_call,
+            live::active_call,
+            live::live_state,
+            live::live_action,
             settings::openai_key_status,
             settings::save_openai_key,
             settings::remove_openai_key,
@@ -367,7 +352,8 @@ fn main() {
             teams::open_teams_link,
             teams::resume_teams_call,
             start_call,
-            stop_call
+            stop_call,
+            toggle_mini
         ])
         .run(tauri::generate_context!())
         .expect("Couldn't start Clueless v2");

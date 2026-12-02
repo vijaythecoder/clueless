@@ -1,5 +1,4 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import './appearance.css';
 
 export type Appearance = 'system' | 'light' | 'dark';
 

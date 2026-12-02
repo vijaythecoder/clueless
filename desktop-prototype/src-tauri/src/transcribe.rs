@@ -119,6 +119,7 @@ async fn transcribe(
     let mut remaining = 0usize;
     let mut in_order = VecDeque::<String>::new();
     let mut received = HashMap::<String, Option<String>>::new();
+    let mut partial = HashMap::<String, String>::new();
     let idle = tokio::time::sleep(Duration::from_secs(3600));
     let closing = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(idle, closing);
@@ -158,10 +159,23 @@ async fn transcribe(
                     let item_id = data["item_id"].as_str();
                     match (data["type"].as_str(), item_id) {
                         (Some("input_audio_buffer.committed"), Some(id)) => in_order.push_back(id.to_owned()),
+                        (Some("conversation.item.input_audio_transcription.delta"), Some(id)) => {
+                            // Show the line while it's still being spoken. The final turn replaces it.
+                            if let Some(delta) = data["delta"].as_str() {
+                                let text = partial.entry(id.to_owned()).or_default();
+                                text.push_str(delta);
+                                let _ = app.emit("desktop-partial", json!({
+                                    "conversation_id": conversation_id, "source": source.label(),
+                                    "item_id": id, "text": text.trim(), "speaker": Value::Null,
+                                }));
+                            }
+                        }
                         (Some("conversation.item.input_audio_transcription.completed"), Some(id)) => {
+                            partial.remove(id);
                             received.insert(id.to_owned(), data["transcript"].as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned));
                         }
                         (Some("conversation.item.input_audio_transcription.failed"), Some(id)) => {
+                            partial.remove(id);
                             received.insert(id.to_owned(), None);
                             show_status(app, source.label(), "warning", Some("OpenAI could not transcribe a turn".into()));
                         }

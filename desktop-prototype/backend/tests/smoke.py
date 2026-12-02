@@ -122,7 +122,50 @@ def main():
             assert request(port, finish_path, token, data={'interrupted': False}) == (200, None)
             assert request(port, finish_path, token, data={'interrupted': False}) == (200, None)
             finished['status'] = 'completed'
+            listed = request(port, 'conversations', token)[1]
+            assert listed[0]['ended_at'].endswith('Z')
+            finished['ended_at'] = listed[0]['ended_at']
+            assert listed == [finished, conversation]
+
+            # Playbooks replace templates: Discover/Always/Close steps, no variables.
+            status, books = request(port, 'templates', token, data={'action': 'list'})
+            sales = next(book for book in books['playbooks'] if book['id'] == 'sales')
+            assert status == 200 and sales['discover'] and sales['close'] and sales['always'] == []
+            assert request(port, 'variables', token, data={'action': 'list'})[0] in (404, 405)
+            assert request(port, 'templates', token, data={'action': 'export'})[0] in (400, 422)
+            draft = {'name': ' Renewal ', 'prompt': 'Help renew.', 'description': '', 'discover': ['Usage', ' '], 'always': [], 'close': ['Agree terms']}
+            status, saved = request(port, 'templates', token, data={'action': 'save', 'playbook': draft})
+            book = next(book for book in saved['playbooks'] if book['id'] == saved['saved_id'])
+            assert status == 200 and book['name'] == 'Renewal' and book['discover'] == ['Usage'] and book['description'] is None
+            assert request(port, 'templates', token, data={'action': 'save', 'playbook': {**draft, 'discover': ['x'] * 13}})[0] == 422
+
+            # Live state, review and to-dos belong to a call.
+            live = f'conversations/{conversation["id"]}/live'
+            assert request(port, live, token) == (200, None)
+            state = {'playbook_id': 'sales', 'plan': [], 'facts': []}
+            assert request(port, live, token, data=state) == (200, state)
+            assert request(port, live, token) == (200, state)
+            assert request(port, 'conversations/999/live', token, data=state)[0] == 404
+            review = f'conversations/{conversation["id"]}/review'
+            assert request(port, review, token, data={'title': 'Northwind — Discovery', 'who': 'Maya Chen'})[0] == 200
+            listed = request(port, 'conversations', token)[1]
+            assert listed[1]['title'] == 'Northwind — Discovery' and listed[1]['who'] == 'Maya Chen' and listed[1]['playbook_id'] == 'sales'
+            conversation.update(title=listed[1]['title'], who='Maya Chen', playbook_id='sales')
+            todos = {'action': 'generated', 'conversation_id': conversation['id'], 'items': [
+                {'text': 'Send the migration guide', 'tool': None},
+                {'text': 'Create a quote', 'tool': {'server_label': 'pricing', 'name': 'create_quote', 'connection': 'Pricing'}}]}
+            status, result = request(port, 'todos', token, data=todos)
+            assert status == 200 and [item['text'] for item in result['todos']] == ['Send the migration guide', 'Create a quote']
+            first = result['todos'][0]['id']
+            request(port, 'todos', token, data={'action': 'toggle', 'id': first, 'done': True})
+            assert [item['text'] for item in request(port, 'todos', token, data={'action': 'list'})[1]['todos']] == ['Create a quote']
+            request(port, 'todos', token, data=todos)
+            assert len(request(port, 'todos', token, data={'action': 'list', 'conversation_id': conversation['id']})[1]['todos']) == 3
+            assert request(port, 'settings', token, data={'action': 'get'}) == (200, {'context': ''})
+            assert request(port, 'settings', token, data={'action': 'save', 'context': 'We sell Clueless.'}) == (200, {'context': 'We sell Clueless.'})
             assert request(port, 'conversations', token) == (200, [finished, conversation])
+            assert all(turn['created_at'].endswith('Z') for turn in request(port, path, token)[1])
+            turn, system = request(port, path, token)[1]
 
             competing = subprocess.run(
                 [*serve[:-1], '0'], env=env, cwd=scratch, stdin=subprocess.DEVNULL,

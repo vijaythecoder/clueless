@@ -53,7 +53,6 @@ struct ImportResult {
     turns: u64,
     insights: u64,
     templates: u64,
-    variables: u64,
 }
 
 pub fn routes(route: &mut Router, credentials: Arc<[u8; 32]>) {

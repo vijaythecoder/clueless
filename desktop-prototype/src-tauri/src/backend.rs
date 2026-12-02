@@ -18,6 +18,9 @@ pub struct Conversation {
     pub status: String,
     pub title: Option<String>,
     pub is_teams: bool,
+    pub ended_at: Option<String>,
+    pub playbook_id: Option<String>,
+    pub who: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -28,6 +31,7 @@ pub struct Turn {
     pub text: String,
     pub speaker: Option<String>,
     pub spoken_at: Option<String>,
+    pub created_at: String,
 }
 
 pub struct Backend {

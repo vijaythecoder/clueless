@@ -13,7 +13,15 @@ pub struct Conversation {
     pub status: String,
     pub title: Option<String>,
     pub is_teams: bool,
+    pub ended_at: Option<String>,
+    pub playbook_id: Option<String>,
+    pub who: Option<String>,
 }
+
+/// Extra conversation columns every query that builds a `Conversation` selects.
+pub const CONVERSATION_EXTRAS: &str = "conversations.ended_at,
+    (SELECT json_extract(body, '$.playbook_id') FROM live_states WHERE conversation_id = conversations.id) AS playbook_id,
+    (SELECT json_extract(body, '$.who') FROM call_reviews WHERE conversation_id = conversations.id) AS who";
 
 impl Conversation {
     pub(crate) fn from_row(row: SqliteRow) -> laravel::Result<Self> {
@@ -23,6 +31,9 @@ impl Conversation {
             status: row.try_get("status")?,
             title: row.try_get("title")?,
             is_teams: row.try_get("is_teams")?,
+            ended_at: row.try_get("ended_at")?,
+            playbook_id: row.try_get("playbook_id")?,
+            who: row.try_get("who")?,
         })
     }
 }
@@ -35,6 +46,7 @@ pub struct Turn {
     pub text: String,
     pub speaker: Option<String>,
     pub spoken_at: Option<String>,
+    pub created_at: String,
 }
 
 impl Turn {
@@ -46,6 +58,7 @@ impl Turn {
             text: row.try_get("text")?,
             speaker: row.try_get("speaker")?,
             spoken_at: row.try_get("spoken_at")?,
+            created_at: row.try_get("created_at")?,
         })
     }
 }
@@ -72,7 +85,8 @@ pub async fn create_conversation(store: &Store) -> laravel::Result<Conversation>
     // Complete the write and commit before a caller can use the conversation ID.
     let mut tx = store.begin().await?;
     let row = tx
-        .query("INSERT INTO conversations (status) VALUES ('recording') RETURNING id, created_at, status, title, 0 AS is_teams")
+        .query("INSERT INTO conversations (status) VALUES ('recording') RETURNING id, created_at, status, title, 0 AS is_teams,
+            NULL AS ended_at, NULL AS playbook_id, NULL AS who")
         .select_one()
         .await?
         .ok_or_else(|| std::io::Error::other("conversation insert did not return a row"))?;
@@ -83,9 +97,11 @@ pub async fn create_conversation(store: &Store) -> laravel::Result<Conversation>
 
 pub async fn conversations(store: &Store) -> laravel::Result<Vec<Conversation>> {
     store
-        .query("SELECT id, created_at, status, title,
+        .query(laravel::db::sqlx::AssertSqlSafe(format!(
+            "SELECT id, created_at, status, title, {CONVERSATION_EXTRAS},
             EXISTS(SELECT 1 FROM teams_capture_links WHERE conversation_id = conversations.id) AS is_teams
-            FROM conversations ORDER BY created_at DESC, id DESC")
+            FROM conversations ORDER BY created_at DESC, id DESC"
+        )))
         .select()
         .await?
         .into_iter()
@@ -137,8 +153,8 @@ pub async fn append_turn(
     let mut tx = store.begin().await?;
     let inserted = tx
         .query(
-            "INSERT INTO transcript_turns (conversation_id, source, item_id, text, speaker, participant_id, provider)
-             SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?)
+            "INSERT INTO transcript_turns (conversation_id, source, item_id, text, speaker, participant_id, provider, spoken_at)
+             SELECT ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?)
              ON CONFLICT (conversation_id, source, item_id) DO NOTHING",
         )
         .bind(conversation_id)
@@ -153,7 +169,8 @@ pub async fn append_turn(
         .await?;
     let turn = tx
         .query(
-            "SELECT id, source, item_id, text, speaker, spoken_at FROM transcript_turns
+            "SELECT id, source, item_id, text, speaker, spoken_at,
+             COALESCE(spoken_at, (SELECT created_at FROM conversations WHERE id = transcript_turns.conversation_id)) AS created_at FROM transcript_turns
              WHERE conversation_id = ? AND source = ? AND item_id = ?",
         )
         .bind(conversation_id)
@@ -178,7 +195,8 @@ pub async fn turns(store: &Store, conversation_id: i64) -> laravel::Result<Optio
     }
     let turns = store
         .query(
-            "SELECT id, source, item_id, text, speaker, spoken_at FROM transcript_turns
+            "SELECT id, source, item_id, text, speaker, spoken_at,
+             COALESCE(spoken_at, (SELECT created_at FROM conversations WHERE id = transcript_turns.conversation_id)) AS created_at FROM transcript_turns
              WHERE conversation_id = ? ORDER BY id",
         )
         .bind(conversation_id)
