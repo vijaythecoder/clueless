@@ -44,6 +44,9 @@ Please describe the tests you've run to verify your changes. Provide instruction
 
 Please review the following items before submitting your PR:
 
+### License
+- [ ] I have signed the [Contributor License Agreement](https://github.com/vijaythecoder/clueless/blob/main/CLA.md), or will when the bot asks
+
 ### Code Quality
 - [ ] My code follows the project's code style and conventions
 - [ ] I have performed a self-review of my own code

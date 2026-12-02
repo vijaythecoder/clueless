@@ -220,10 +220,11 @@ The application uses a simple API key management system:
 
 ## License & Usage
 
-This project uses MIT License with Commons Clause:
-- ✅ Free for personal and internal business use
-- ❌ Commercial use (SaaS, resale) requires commercial agreement
-- See `COMMONS_CLAUSE.md` for details
+This project is licensed under AGPL-3.0 (see `LICENSE`):
+- Anyone may use, modify, self-host and redistribute it under the same license
+- Running a modified version as a network service requires offering its source to users
+- Contributors sign the CLA in `CLA.md` (checked by `.github/workflows/cla.yml`), so the maintainer can also offer commercial terms
+- Earlier versions, including v1.0.0, were MIT with Commons Clause and stay under those terms
 
 ## Notes
 

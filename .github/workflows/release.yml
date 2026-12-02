@@ -1,12 +1,10 @@
-name: Build and Release
+name: Build and Release (v1, NativePHP)
 
+# The legacy NativePHP app. It no longer releases on every push to main;
+# run it by hand only to rebuild a v1 release. v2 releases come from
+# release-desktop.yml.
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - '.github/**'
-      - '!.github/workflows/release.yml'
+  workflow_dispatch:
 
 permissions:
   contents: write
