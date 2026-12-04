@@ -209,8 +209,11 @@ onMounted(async () => {
     mounted = true;
     void load();
     window.addEventListener('keydown', onKey);
-    // Listen before reading, so a change made in between isn't missed.
+    // Listen before reading, so a change made in between isn't missed, and let a
+    // change that arrives while reading win over the read.
+    let heard = false;
     const stop = await listen<{ visible: boolean }>('screen-share', (event) => {
+        heard = true;
         shareVisible.value = event.payload.visible;
     });
     if (!mounted) {
@@ -218,7 +221,8 @@ onMounted(async () => {
         return;
     }
     stopShareUpdates = stop;
-    shareVisible.value = (await invoke<{ visible: boolean }>('screen_share')).visible;
+    const current = await invoke<{ visible: boolean }>('screen_share');
+    if (!heard) shareVisible.value = current.visible;
 });
 onUnmounted(() => {
     mounted = false;
