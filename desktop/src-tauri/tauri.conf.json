@@ -31,6 +31,7 @@
   },
   "bundle": {
     "active": true,
+    "icon": ["icons/icon.png", "icons/icon.icns"],
     "targets": [
       "app"
     ],
