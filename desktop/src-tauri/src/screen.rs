@@ -9,6 +9,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::Desktop;
 
 static VISIBLE: AtomicBool = AtomicBool::new(false);
+/// Held while a choice is saved or restored, so an older change can't land after a
+/// newer one and show windows the user just hid.
+static CHANGING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Whether new windows should be hidden from screen sharing.
 pub fn protected() -> bool {
@@ -27,16 +30,15 @@ fn apply(app: &AppHandle, visible: bool) {
 pub fn restore(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let _changing = CHANGING.lock().await;
         let saved = app
             .state::<Desktop>()
             .backend
             .api
             .local_action::<Value>("settings", &json!({"action":"get"}))
             .await;
-        if let Ok(settings) = saved
-            && settings["screen_share_visible"] == true
-        {
-            apply(&app, true);
+        if let Ok(settings) = saved {
+            apply(&app, settings["screen_share_visible"] == true);
         }
     });
 }
@@ -52,6 +54,7 @@ pub async fn set_screen_share(
     visible: bool,
     state: State<'_, Desktop>,
 ) -> Result<Value, String> {
+    let _changing = CHANGING.lock().await;
     state
         .backend
         .api

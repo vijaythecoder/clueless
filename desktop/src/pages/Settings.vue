@@ -93,12 +93,15 @@ async function removeKey() {
 const shareVisible = ref(false);
 const shareError = ref('');
 
-async function setShare(visible: boolean) {
+async function setShare(input: HTMLInputElement) {
     shareError.value = '';
     try {
-        shareVisible.value = (await invoke<{ visible: boolean }>('set_screen_share', { visible })).visible;
+        shareVisible.value = (await invoke<{ visible: boolean }>('set_screen_share', { visible: input.checked })).visible;
     } catch (cause) {
         shareError.value = message(cause);
+    } finally {
+        // When saving fails the value doesn't change, so Vue won't reset the switch.
+        input.checked = shareVisible.value;
     }
 }
 
@@ -227,7 +230,7 @@ onMounted(async () => {
                             class="switch"
                             :checked="shareVisible"
                             aria-label="Show Clueless when I share my screen"
-                            @change="setShare(($event.target as HTMLInputElement).checked)"
+                            @change="setShare($event.target as HTMLInputElement)"
                         />
                     </span>
                 </div>

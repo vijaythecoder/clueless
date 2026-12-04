@@ -203,15 +203,25 @@ function onKey(event: KeyboardEvent) {
 const shareVisible = ref(false);
 let stopShareUpdates: UnlistenFn | undefined;
 
+let mounted = false;
+
 onMounted(async () => {
+    mounted = true;
     void load();
     window.addEventListener('keydown', onKey);
-    shareVisible.value = (await invoke<{ visible: boolean }>('screen_share')).visible;
-    stopShareUpdates = await listen<{ visible: boolean }>('screen-share', (event) => {
+    // Listen before reading, so a change made in between isn't missed.
+    const stop = await listen<{ visible: boolean }>('screen-share', (event) => {
         shareVisible.value = event.payload.visible;
     });
+    if (!mounted) {
+        stop();
+        return;
+    }
+    stopShareUpdates = stop;
+    shareVisible.value = (await invoke<{ visible: boolean }>('screen_share')).visible;
 });
 onUnmounted(() => {
+    mounted = false;
     window.removeEventListener('keydown', onKey);
     stopShareUpdates?.();
 });
