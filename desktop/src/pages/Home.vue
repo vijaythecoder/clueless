@@ -52,7 +52,13 @@ function briefMeta(item: Brief) {
 }
 
 function people(item: Brief) {
-    return item.people.map((person) => (person.role ? `${person.name} (${person.role})` : person.name)).join(', ');
+    return theirSide(item)
+        .map((person) => (person.role ? `${person.name} (${person.role})` : person.name))
+        .join(', ');
+}
+
+function theirSide(item: Brief) {
+    return item.people.filter((person) => person.side !== 'us');
 }
 
 function choose(item: Brief | null) {
@@ -248,7 +254,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
                     <span v-if="matched" class="quiet">· matched to this link</span>
                 </p>
                 <p class="goal">{{ brief.goal }}</p>
-                <p v-if="brief.people.length" class="with">With {{ people(brief) }}</p>
+                <p v-if="theirSide(brief).length" class="with">With {{ people(brief) }}</p>
                 <div v-if="showBrief" class="detail">
                     <p v-if="brief.outcome"><span class="label quiet">A good outcome</span>{{ brief.outcome }}</p>
                     <template

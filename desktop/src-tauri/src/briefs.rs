@@ -61,6 +61,17 @@ pub fn for_coach(brief: &Value) -> Value {
     brief
 }
 
+/// The names of the user and their teammates in a brief's people.
+pub fn our_side(brief: &Value) -> Vec<String> {
+    brief["people"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|person| person["side"] == "us")
+        .filter_map(|person| person["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
 /// The brief for a call: the one chosen when it started (linked to the call now),
 /// or the one already linked to it. None when the call has no brief.
 pub async fn for_call(
@@ -166,6 +177,17 @@ mod tests {
         assert_eq!(playbook.discover, ["Who owns the customers?"]);
         assert_eq!(playbook.always, ["Pilot at a quiet practice"]);
         assert_eq!(playbook.close, ["Book the call with Dr. Argüello"]);
+    }
+
+    #[test]
+    fn our_side_is_the_people_marked_us() {
+        let brief = json!({"people": [
+            {"name": "Diana Molta", "side": "them"},
+            {"name": "Lucas Muniz", "side": "us"},
+            {"name": "Vijay Tupakula", "side": "us"},
+            {"name": "Dr. Moore"}
+        ]});
+        assert_eq!(our_side(&brief), ["Lucas Muniz", "Vijay Tupakula"]);
     }
 
     #[test]

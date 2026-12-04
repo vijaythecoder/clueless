@@ -176,7 +176,7 @@ def main():
                 {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'save_meeting_brief', 'arguments': {
                     'title': 'Northwind renewal', 'meeting_type': 'Renewal', 'goal': 'Agree terms',
                     'starts_at': '2030-01-02T10:00:00-08:00', 'meeting_url': 'https://us02web.zoom.us/j/123?pwd=x',
-                    'questions': ['Who signs?'], 'people': [{'name': 'Maya Chen', 'role': 'COO'}]}}},
+                    'questions': ['Who signs?'], 'people': [{'name': 'Maya Chen', 'role': 'COO', 'side': 'them'}]}}},
                 {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'save_meeting_brief', 'arguments': {
                     'title': 'x', 'meeting_type': 'y', 'goal': ''}}},
                 {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {'name': 'list_calls', 'arguments': {}}},

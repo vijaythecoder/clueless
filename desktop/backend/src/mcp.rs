@@ -27,7 +27,8 @@ type plainly, such as \"Partnership and deal structure, second call\" or \"Renew
 4. Call save_meeting_brief. Pass meeting_url exactly as it appears in the invite, so Clueless can match the brief \
 when it joins by link. Questions, topics, close and cautions are glanced at during a live call: keep each item \
 to one short line. Put the history, numbers and anything the coach may need to answer questions in background. \
-List the records you used in sources.
+List the records you used in sources. In people, include the user and teammates joining with side \"us\", \
+and everyone else with side \"them\", using the names they'll show with in the meeting.
 5. Tell the user what you saved and what you couldn't find.
 
 Calling save_meeting_brief again for the same meeting link updates the unused brief instead of adding another.";
@@ -180,13 +181,14 @@ fn tools() -> Value {
                     "meeting_type": {"type": "string", "description": "What kind of meeting this really is, in plain words, such as \"Partnership and deal structure, second call\"."},
                     "goal": {"type": "string", "description": "What the user wants from this meeting, in one or two sentences."},
                     "outcome": {"type": "string", "description": "The concrete result that would make the meeting a success, such as an agreed next step."},
-                    "people": {"type": "array", "description": "Who is attending on the other side, and anyone joining with the user.", "items": {
+                    "people": {"type": "array", "description": "Everyone attending: the other side, the user and the user's teammates. Set side on each, so the coach knows whose words are whose.", "items": {
                         "type": "object", "additionalProperties": false, "required": ["name"],
                         "properties": {
                             "name": {"type": "string"},
                             "role": {"type": "string"},
                             "company": {"type": "string"},
-                            "notes": {"type": "string", "description": "What they care about, how they decide, anything to know before talking to them."}
+                            "notes": {"type": "string", "description": "What they care about, how they decide, anything to know before talking to them."},
+                            "side": {"type": "string", "enum": ["us", "them"], "description": "us for the user and their teammates, them for everyone else."}
                         }
                     }},
                     "background": {"type": "string", "description": "The history so far and facts the coach may need: past calls, what was promised, numbers, competitors, timeline."},

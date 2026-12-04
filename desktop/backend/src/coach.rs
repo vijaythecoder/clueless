@@ -54,7 +54,7 @@ async fn input(id: i64, request: Request, token: Arc<[u8; 32]>) -> ApiResult<Val
     let rows = db
         .query(
             "SELECT id, source, speaker, participant_id, substr(text, 1, 2400) AS text FROM transcript_turns
-                         WHERE conversation_id = ? ORDER BY id DESC LIMIT 40",
+                         WHERE conversation_id = ? ORDER BY id DESC LIMIT 60",
         )
         .bind(id)
         .select()

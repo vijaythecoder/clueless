@@ -29,6 +29,9 @@ pub struct Person {
     pub company: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// "us" for the user and their teammates, "them" for everyone else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -231,6 +234,11 @@ pub fn clean(brief: Brief) -> Result<Brief, String> {
                 role: optional(person.role, "role", 200)?,
                 company: optional(person.company, "company", 200)?,
                 notes: optional(person.notes, "notes", 2000)?,
+                side: match person.side.as_deref().map(str::trim) {
+                    None | Some("") => None,
+                    Some(side @ ("us" | "them")) => Some(side.to_owned()),
+                    Some(_) => return Err("side must be \"us\" or \"them\"".into()),
+                },
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -543,5 +551,12 @@ mod tests {
         let mut brief = minimal();
         brief.meeting_url = Some("teams meeting".into());
         assert!(clean(brief).unwrap_err().starts_with("meeting_url"));
+        let mut brief = minimal();
+        brief.people = vec![Person {
+            name: "Lucas".into(),
+            side: Some("ours".into()),
+            ..Person::default()
+        }];
+        assert_eq!(clean(brief).unwrap_err(), "side must be \"us\" or \"them\"");
     }
 }

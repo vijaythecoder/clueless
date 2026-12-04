@@ -26,6 +26,7 @@ export interface BriefPerson {
     role?: string;
     company?: string;
     notes?: string;
+    side?: 'us' | 'them';
 }
 
 /** What Clueless should know about one meeting, prepared by Claude before it starts. */
