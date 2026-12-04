@@ -278,7 +278,7 @@ impl From<laravel::Error> for SaveError {
 }
 
 /// Saves a cleaned brief. Without an id, an unused brief for the same meeting link
-/// and time is updated rather than duplicated. Returns the brief and whether it is new.
+/// and the same start time (or both without one) is updated rather than duplicated. Returns the brief and whether it is new.
 pub async fn save(store: &store::Store, brief: Brief) -> Result<(Brief, bool), SaveError> {
     let starts_at = match &brief.starts_at {
         Some(value) => Some(utc(store, value).await?.ok_or_else(|| {
@@ -295,11 +295,10 @@ pub async fn save(store: &store::Store, brief: Brief) -> Result<(Brief, bool), S
             Some(key) => store
                 .query(
                     "SELECT id FROM meeting_briefs WHERE meeting_key = ? AND conversation_id IS NULL
-                     AND (starts_at IS NULL OR ? IS NULL OR starts_at = ?)
+                     AND starts_at IS ?
                      ORDER BY updated_at DESC LIMIT 1",
                 )
                 .bind(key.clone())
-                .bind(starts_at.clone())
                 .bind(starts_at.clone())
                 .select_one()
                 .await?
@@ -430,6 +429,7 @@ pub async fn delete(store: &store::Store, id: i64) -> laravel::Result<bool> {
 }
 
 /// The unused brief for this meeting link, the one nearest to now when there are several.
+/// Briefs for meetings that started more than 12 hours ago are left out, as on Home.
 pub async fn find_for_link(store: &store::Store, url: &str) -> laravel::Result<Option<Brief>> {
     let Some(key) = meeting_key(url) else {
         return Ok(None);
@@ -437,6 +437,7 @@ pub async fn find_for_link(store: &store::Store, url: &str) -> laravel::Result<O
     store
         .query(laravel::db::sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM meeting_briefs WHERE meeting_key = ? AND conversation_id IS NULL
+             AND (starts_at IS NULL OR starts_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-12 hours'))
              ORDER BY starts_at IS NULL, abs(julianday(starts_at) - julianday('now')), id DESC LIMIT 1"
         )))
         .bind(key)

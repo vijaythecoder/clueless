@@ -108,17 +108,6 @@ pub async fn linked_to(api: &Api, conversation_id: i64) -> Option<Value> {
     .filter(|brief| !brief.is_null())
 }
 
-/// The unused brief prepared for this meeting link, if any.
-pub async fn matching(api: &Api, meeting_url: &str) -> Option<i64> {
-    api.local_action::<Value>(
-        "briefs",
-        &json!({"action":"match","meeting_url":meeting_url}),
-    )
-    .await
-    .ok()
-    .and_then(|found| found["brief"]["id"].as_i64())
-}
-
 /// Where Claude finds the Clueless MCP server: the backend program in this app.
 #[tauri::command]
 pub fn mcp_server_path() -> Result<String, String> {

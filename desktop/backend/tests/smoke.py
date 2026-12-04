@@ -204,6 +204,22 @@ def main():
             assert request(port, 'briefs', token, data={'action': 'match', 'meeting_url': 'https://zoom.us/j/123'}) == (200, {'brief': None})
             owned = request(port, 'briefs', token, data={'action': 'for_conversation', 'conversation_id': finished['id']})
             assert owned[1]['brief']['id'] == brief
+            # Saving without an id updates only the unused brief with the same link and start time.
+            def save_brief(starts_at=None, url='https://zoom.us/j/456'):
+                fields = {'title': 'Room', 'meeting_type': 'Check-in', 'goal': 'Catch up', 'meeting_url': url}
+                if starts_at:
+                    fields['starts_at'] = starts_at
+                status, saved = request(port, 'briefs', token, data={'action': 'save', 'brief': fields})
+                assert status == 200, status
+                return saved['id']
+            timed = save_brief('2030-01-03T10:00:00Z')
+            undated = save_brief()
+            assert undated != timed, 'an undated save must not overwrite a timed brief'
+            assert save_brief('2030-01-03T10:00:00Z') == timed
+            assert save_brief() == undated
+            # A link match skips briefs for meetings that started more than 12 hours ago.
+            save_brief('2020-01-01T10:00:00Z', 'https://zoom.us/j/789')
+            assert request(port, 'briefs', token, data={'action': 'match', 'meeting_url': 'https://zoom.us/j/789'}) == (200, {'brief': None})
             finished['title'] = 'Northwind renewal'
             assert request(port, 'conversations', token) == (200, [finished, conversation])
 

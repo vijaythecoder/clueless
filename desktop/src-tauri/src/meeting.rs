@@ -340,10 +340,6 @@ pub async fn start_meeting_call(
     let mut active = state.call.lock().await;
     ensure_idle(active.as_ref())?;
     let url = meeting_link(&meeting_url)?;
-    let brief_id = match brief_id {
-        Some(id) => Some(id),
-        None => crate::briefs::matching(&state.backend.api, url.as_str()).await,
-    };
     let bot_name = self::bot_name(bot_name.as_deref())?;
     let hosted = Hosted::new().await?;
     let remote: RemoteCapture = hosted

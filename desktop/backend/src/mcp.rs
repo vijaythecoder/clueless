@@ -365,8 +365,9 @@ async fn list_calls(arguments: Value) -> Result<Value, String> {
              LEFT JOIN call_reviews r ON r.conversation_id = c.id
              LEFT JOIN live_states l ON l.conversation_id = c.id
              LEFT JOIN meeting_briefs b ON b.conversation_id = c.id
-             WHERE ? IS NULL OR c.title LIKE ? OR json_extract(r.body, '$.who') LIKE ?
-                OR json_extract(r.body, '$.summary') LIKE ? OR b.document LIKE ?
+             WHERE EXISTS (SELECT 1 FROM transcript_turns t WHERE t.conversation_id = c.id)
+                AND (? IS NULL OR c.title LIKE ? OR json_extract(r.body, '$.who') LIKE ?
+                OR json_extract(r.body, '$.summary') LIKE ? OR b.document LIKE ?)
              ORDER BY c.created_at DESC, c.id DESC LIMIT ?",
         )
         .bind(query.clone())
@@ -393,7 +394,6 @@ async fn list_calls(arguments: Value) -> Result<Value, String> {
                 "turns": row.try_get::<i64, _>("turns").ok()?,
             }))
         })
-        .filter(|call| call["turns"].as_i64() != Some(0))
         .collect::<Vec<_>>();
     Ok(json!({"calls": calls}))
 }

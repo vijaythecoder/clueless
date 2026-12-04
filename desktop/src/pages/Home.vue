@@ -20,6 +20,9 @@ const playbooks = ref<Playbook[]>([]);
 const playbookId = ref('');
 const briefs = ref<Brief[]>([]);
 const briefId = ref<number | null>(null);
+// How the brief was chosen: matched to the pasted link ('auto', the default), picked
+// by hand, or turned off with "None" so the playbook is used.
+const picked = ref<'auto' | 'hand' | 'none'>('auto');
 // A brief picked because the pasted link matched it, not by hand.
 const matched = ref(false);
 const showBrief = ref(false);
@@ -64,6 +67,7 @@ function theirSide(item: Brief) {
 
 function choose(item: Brief | null) {
     briefId.value = item?.id ?? null;
+    picked.value = item ? 'hand' : 'none';
     matched.value = false;
     showBrief.value = false;
     if (item?.meeting_url) {
@@ -72,28 +76,35 @@ function choose(item: Brief | null) {
     }
 }
 
-// Pasting a link picks the brief prepared for it, unless one was picked by hand.
+// The unused brief prepared for this link, or null.
+async function briefFor(url: string) {
+    const found = await invoke<{ brief: Brief | null }>('match_brief', { meetingUrl: url });
+    if (found.brief && !briefs.value.some((item) => item.id === found.brief?.id)) {
+        briefs.value = [...briefs.value, found.brief];
+    }
+    return found.brief;
+}
+
+// Pasting a link picks the brief prepared for it, unless one was picked by hand or
+// "None" was chosen. A lookup for a link that has since changed is ignored.
 const matchLink = debounce(async (url: string) => {
-    if (briefId.value !== null && !matched.value) return;
     try {
-        const found = await invoke<{ brief: Brief | null }>('match_brief', { meetingUrl: url });
-        if (briefId.value !== null && !matched.value) return;
-        if (found.brief && !briefs.value.some((item) => item.id === found.brief?.id)) {
-            briefs.value = [...briefs.value, found.brief];
-        }
-        briefId.value = found.brief?.id ?? null;
-        matched.value = !!found.brief;
+        const found = await briefFor(url);
+        if (picked.value !== 'auto' || meetingUrl.value.trim() !== url) return;
+        briefId.value = found?.id ?? null;
+        matched.value = !!found;
     } catch {
         // Matching is a convenience; the call can start without it.
     }
 }, 300);
 
 watch(meetingUrl, (url) => {
+    if (picked.value !== 'auto') return;
+    // Drop the old match right away, so a call started before the lookup returns
+    // can't take the previous link's brief.
+    briefId.value = null;
+    matched.value = false;
     if (validMeeting.value) matchLink(url.trim());
-    else if (matched.value) {
-        briefId.value = null;
-        matched.value = false;
-    }
 });
 
 async function removeBrief(item: Brief) {
@@ -101,6 +112,7 @@ async function removeBrief(item: Brief) {
         await invoke('delete_brief', { id: item.id });
         briefs.value = briefs.value.filter((other) => other.id !== item.id);
         choose(null);
+        picked.value = 'auto';
     } catch (cause) {
         error.value = message(cause);
     }
@@ -155,17 +167,23 @@ async function start() {
     starting.value = true;
     error.value = '';
     try {
+        // Started before the link lookup came back: look it up now. Home decides the
+        // brief; the call uses exactly this one, or none.
+        let chosen = briefId.value;
+        if (mode.value === 'link' && picked.value === 'auto' && chosen === null) {
+            chosen = (await briefFor(meetingUrl.value.trim()).catch(() => null))?.id ?? null;
+        }
         const call =
             mode.value === 'mac'
                 ? await invoke<Conversation>('start_call', {
                       playbookId: playbookId.value || null,
-                      briefId: briefId.value,
+                      briefId: chosen,
                   })
                 : await invoke<Conversation>('start_meeting_call', {
                       meetingUrl: meetingUrl.value.trim(),
                       botName: meetingName || null,
                       playbookId: playbookId.value || null,
-                      briefId: briefId.value,
+                      briefId: chosen,
                   });
         emit('started', call);
     } catch (cause) {

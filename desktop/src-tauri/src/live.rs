@@ -144,9 +144,9 @@ impl CoachTurn {
         }
         match self.speaker.as_deref().map(str::trim) {
             Some(name) if !name.is_empty() => {
-                if self.sales_role.as_deref() != Some("customer")
-                    && our_side.iter().any(|ours| same_person(ours, name))
-                {
+                // "customer" only means "not the participant picked as you", so a
+                // teammate the brief marks as ours is still the rep's side.
+                if our_side.iter().any(|ours| same_person(ours, name)) {
                     format!("{name} (your side)")
                 } else {
                     name.to_owned()
@@ -672,9 +672,10 @@ fn same(a: &str, b: &str) -> bool {
 
 /// The words that carry meaning, lowercased and without small common words.
 fn content_words(text: &str) -> std::collections::BTreeSet<String> {
-    const SMALL: [&str; 24] = [
+    const SMALL: [&str; 27] = [
         "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "with", "is", "are", "be",
-        "it", "its", "their", "they", "them", "our", "we", "at", "by", "from",
+        "it", "its", "their", "they", "them", "our", "we", "at", "by", "from", "has", "have",
+        "had",
     ];
     text.split(|c: char| !c.is_alphanumeric())
         .map(str::to_lowercase)
@@ -683,13 +684,39 @@ fn content_words(text: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+/// Whether a note says something isn't so: "not", "no", "never", "doesn't" and the like.
+fn negated(text: &str) -> bool {
+    let text = text.to_lowercase().replace('’', "'");
+    text.contains("n't")
+        || text.split(|c: char| !c.is_alphanumeric()).any(|word| {
+            [
+                "not", "no", "never", "none", "cannot", "without", "nothing", "nobody",
+            ]
+            .contains(&word)
+        })
+}
+
 /// Whether two short notes say the same thing in slightly different words: most of
-/// their meaningful words are shared.
+/// all their meaningful words are shared, they quote the same numbers, and neither
+/// says "not" where the other doesn't.
 fn alike(a: &str, b: &str) -> bool {
+    if negated(a) != negated(b) {
+        return false;
+    }
     let (a, b) = (content_words(a), content_words(b));
+    let numbers = |words: &std::collections::BTreeSet<String>| {
+        words
+            .iter()
+            .filter(|word| word.chars().any(|c| c.is_ascii_digit()))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if numbers(&a) != numbers(&b) {
+        return false;
+    }
     let shared = a.intersection(&b).count();
-    let smaller = a.len().min(b.len());
-    smaller > 0 && shared * 10 >= smaller * 7
+    let all = a.union(&b).count();
+    all > 0 && shared * 10 >= all * 6
 }
 
 fn next_id(state: &mut LiveState, prefix: &str) -> String {
@@ -820,7 +847,9 @@ pub fn merge(
                 .step_id
                 .filter(|id| state.plan.iter().any(|step| &step.id == id));
             let source = next.source.filter(|source| {
-                source == "Your notes" || sources.iter().any(|name| name == source)
+                source == "Your notes"
+                    || source == "Meeting brief"
+                    || sources.iter().any(|name| name == source)
             });
             let answers_turn_id = next.answers_turn_id.filter(|id| known_turn(*id));
             let id = next_id(state, "n");
@@ -1101,6 +1130,25 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_from_the_brief_says_so() {
+        let mut state = initial_state(7, &playbook());
+        let turns = [turn(10, "system", "How much per line?")];
+        let mut answer = suggest("It's $70 a line", Some(10));
+        answer.suggestion.as_mut().unwrap().source = Some("Meeting brief".into());
+        merge(&mut state, answer, &turns, 10, &[], 0);
+        assert_eq!(state.now.unwrap().source.as_deref(), Some("Meeting brief"));
+    }
+
+    #[test]
+    fn notes_that_differ_are_kept_apart() {
+        assert!(!alike("Uses Eaglesoft", "Doesn't use Eaglesoft"));
+        assert!(!alike("Uses Eaglesoft", "Does not use Eaglesoft"));
+        assert!(!alike("$500 a month", "$500 a month per line"));
+        assert!(!alike("Budget is $500", "Budget is $700"));
+        assert!(alike("Renews in December", "renews in december"));
+    }
+
+    #[test]
     fn teammates_are_marked_as_the_reps_side() {
         let ours = ["Vijay Tupakula".to_owned(), "Lucas Muniz".to_owned()];
         let mut lucas = turn(1, "system", "hi");
@@ -1108,6 +1156,12 @@ mod tests {
         let mut mike = turn(2, "system", "hi");
         mike.speaker = Some("Mike Weydemuller".into());
         assert_eq!(lucas.label(&ours), "lucas muniz (your side)");
+        lucas.sales_role = Some("customer".into());
+        assert_eq!(
+            lucas.label(&ours),
+            "lucas muniz (your side)",
+            "a teammate stays on the rep's side after someone else is picked as the rep"
+        );
         assert_eq!(mike.label(&ours), "Mike Weydemuller");
         assert_eq!(turn(3, "mic", "hi").label(&ours), "You (rep)");
         assert!(same_person("Dr. Diana Molta", "Diana Molta"));
