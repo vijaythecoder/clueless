@@ -131,9 +131,7 @@ async function findTools() {
         const previous = new Set(value.checked);
         const known = new Set((value.tools ?? []).map((tool) => tool.name));
         value.tools = result.tools;
-        value.checked = result.tools
-            .map((tool) => tool.name)
-            .filter((name) => !known.has(name) || previous.has(name));
+        value.checked = result.tools.map((tool) => tool.name).filter((name) => !known.has(name) || previous.has(name));
         toolsOpen.value = true;
         if (!result.tools.length) formError.value = 'The server didn’t list any tools.';
     } catch (cause) {
@@ -211,11 +209,64 @@ async function remove() {
     }
 }
 
+// Joining meetings by link
+interface ServiceStatus {
+    source: 'saved' | 'environment' | 'missing';
+    address: string | null;
+}
+const service = ref<ServiceStatus | null>(null);
+const serviceAddress = ref('');
+const serviceToken = ref('');
+const serviceBusy = ref(false);
+const serviceError = ref('');
+const serviceSaved = ref(false);
+
+function showService(status: ServiceStatus) {
+    service.value = status;
+    serviceAddress.value = status.address ?? '';
+    serviceToken.value = '';
+}
+
+async function saveService() {
+    serviceBusy.value = true;
+    serviceError.value = '';
+    serviceSaved.value = false;
+    try {
+        showService(
+            await invoke<ServiceStatus>('save_meeting_service', {
+                address: serviceAddress.value.trim(),
+                token: serviceToken.value.trim() || null,
+            }),
+        );
+        serviceSaved.value = true;
+    } catch (cause) {
+        serviceError.value = message(cause);
+    } finally {
+        serviceBusy.value = false;
+    }
+}
+
+async function removeService() {
+    serviceBusy.value = true;
+    serviceError.value = '';
+    serviceSaved.value = false;
+    try {
+        showService(await invoke<ServiceStatus>('remove_meeting_service'));
+    } catch (cause) {
+        serviceError.value = message(cause);
+    } finally {
+        serviceBusy.value = false;
+    }
+}
+
 onMounted(async () => {
-    const [knowledge, list] = await Promise.allSettled([
+    const [knowledge, list, status] = await Promise.allSettled([
         invoke<{ context: string }>('knowledge'),
         invoke<{ configs: Connection[] }>('connections', { request: { action: 'list' } }),
+        invoke<ServiceStatus>('meeting_service_status'),
     ]);
+    if (status.status === 'fulfilled') showService(status.value);
+    else serviceError.value = message(status.reason);
     if (knowledge.status === 'fulfilled') context.value = knowledge.value.context;
     else contextError.value = message(knowledge.reason);
     if (list.status === 'fulfilled') configs.value = list.value.configs;
@@ -272,9 +323,57 @@ onUnmounted(() => {
             <p v-if="error" class="err">{{ error }}</p>
         </section>
 
+        <section aria-label="Joining meetings by link" class="form">
+            <div>
+                <h2 class="h2 tight">Joining meetings by link</h2>
+                <p class="sub">
+                    The meeting service sends Clueless into Zoom, Meet, Teams, Webex and GoTo calls from a link.
+                    {{
+                        service?.source === 'saved'
+                            ? 'Saved on this Mac.'
+                            : service?.source === 'environment'
+                              ? 'Set by this Mac’s environment. Save it here to keep it in Keychain.'
+                              : 'Not set up yet.'
+                    }}
+                </p>
+            </div>
+            <div>
+                <label for="svc-url" class="label">Service address</label>
+                <input id="svc-url" v-model="serviceAddress" class="input" type="url" placeholder="http://127.0.0.1:8102" />
+            </div>
+            <div>
+                <label for="svc-token" class="label">Access token</label>
+                <input
+                    id="svc-token"
+                    v-model="serviceToken"
+                    class="input"
+                    type="password"
+                    autocomplete="off"
+                    :placeholder="service?.source === 'saved' ? 'Saved — enter a new one to replace it' : ''"
+                />
+            </div>
+            <div class="actions">
+                <button
+                    type="button"
+                    class="primary"
+                    :disabled="serviceBusy || !serviceAddress.trim() || (service?.source !== 'saved' && !serviceToken.trim())"
+                    @click="saveService"
+                >
+                    {{ serviceBusy ? 'Checking…' : 'Save' }}
+                </button>
+                <span v-if="serviceSaved" class="hint">Connected</span>
+                <button v-if="service?.source === 'saved'" type="button" class="text remove" :disabled="serviceBusy" @click="removeService">
+                    Remove
+                </button>
+            </div>
+            <p v-if="serviceError" class="err">{{ serviceError }}</p>
+        </section>
+
         <section v-if="form" :aria-label="form.server_label ? 'Edit connection' : 'Add a connection'" class="form fade">
             <h2 class="h2 tight">{{ form.server_label ? `Edit ${form.name || 'connection'}` : 'Add a connection' }}</h2>
-            <div><label for="c-name" class="label">Name</label><input id="c-name" v-model="form.name" class="input" placeholder="Product docs" /></div>
+            <div>
+                <label for="c-name" class="label">Name</label><input id="c-name" v-model="form.name" class="input" placeholder="Product docs" />
+            </div>
             <div>
                 <label for="c-url" class="label">Server URL</label>
                 <input id="c-url" v-model="form.server_url" class="input" type="url" placeholder="https://docs.example.com/mcp" />
@@ -292,13 +391,7 @@ onUnmounted(() => {
             </div>
 
             <div>
-                <button
-                    v-if="form.tools"
-                    type="button"
-                    class="disclose"
-                    :aria-expanded="toolsOpen"
-                    @click="toolsOpen = !toolsOpen"
-                >
+                <button v-if="form.tools" type="button" class="disclose" :aria-expanded="toolsOpen" @click="toolsOpen = !toolsOpen">
                     <span>{{ toolsSummary }}</span>
                     <span class="quiet">{{ toolsOpen ? 'Hide' : 'Choose tools' }}</span>
                 </button>
@@ -312,16 +405,12 @@ onUnmounted(() => {
                     </label>
                     <div class="endline"></div>
                 </div>
-                <button
-                    type="button"
-                    class="text flush-left find"
-                    :disabled="finding || !form.server_url.trim()"
-                    @click="findTools"
-                >
+                <button type="button" class="text flush-left find" :disabled="finding || !form.server_url.trim()" @click="findTools">
                     {{ finding ? 'Looking for tools…' : form.tools ? 'Check tools again' : 'Find tools' }}
                 </button>
                 <p class="hint">
-                    Tools their server marks read-only run on their own during calls. Every other tool never runs live — Clueless offers it as a to-do after the call.
+                    Tools their server marks read-only run on their own during calls. Every other tool never runs live — Clueless offers it as a to-do
+                    after the call.
                 </p>
             </div>
 
@@ -336,9 +425,7 @@ onUnmounted(() => {
                         {{ saving ? 'Saving…' : 'Save connection' }}
                     </button>
                     <button type="button" class="text" @click="form = null">Cancel</button>
-                    <button v-if="form.server_label" type="button" class="text remove" @click="confirmRemove = true">
-                        Remove
-                    </button>
+                    <button v-if="form.server_label" type="button" class="text remove" @click="confirmRemove = true">Remove</button>
                 </template>
             </div>
             <p v-if="formError" class="err">{{ formError }}</p>

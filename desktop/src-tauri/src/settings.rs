@@ -127,7 +127,7 @@ pub(crate) async fn write_credential(account: &'static str, value: String) -> Re
     .map_err(|_| "The macOS Keychain request did not complete")?
 }
 
-async fn remove_credential(account: &'static str) -> Result<(), String> {
+pub(crate) async fn remove_credential(account: &'static str) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         match security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, account) {
             Ok(()) => Ok(()),

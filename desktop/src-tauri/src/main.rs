@@ -2,10 +2,10 @@ mod backend;
 mod calls;
 mod history;
 mod live;
+mod meeting;
 mod participants;
 mod sales_tools;
 mod settings;
-mod meeting;
 mod transcribe;
 mod update;
 
@@ -350,6 +350,9 @@ fn main() {
             settings::openai_key_status,
             settings::save_openai_key,
             settings::remove_openai_key,
+            meeting::meeting_service_status,
+            meeting::save_meeting_service,
+            meeting::remove_meeting_service,
             meeting::start_meeting_call,
             meeting::resume_meeting_call,
             update::update_ready,

@@ -1,7 +1,8 @@
 //! Joins a meeting from its link through the capture service and streams the
 //! named transcript into a local call. The service address and control token
-//! come from the app's environment at run time. They're never compiled into a
-//! build, because the token controls the service's bot account.
+//! are saved in macOS Keychain from Settings, or read from the app's
+//! environment at run time. They're never compiled into a build, because the
+//! token controls the service's bot account.
 
 use std::time::Duration;
 
@@ -14,8 +15,12 @@ use tokio::sync::oneshot;
 use crate::{
     Call, Desktop, TurnEvent,
     backend::{Api, Conversation},
+    settings::{read_credential, remove_credential, write_credential},
     show_status,
 };
+
+const SERVICE_ACCOUNT: &str = "meeting-service";
+const NOT_SET_UP: &str = "Set up joining by link in Settings › Connections";
 
 #[derive(Deserialize, Serialize)]
 struct Connection {
@@ -55,18 +60,39 @@ struct Hosted {
     http: Client,
 }
 
-fn connection() -> Result<Option<Connection>, String> {
+fn environment_connection() -> Result<Option<Connection>, String> {
     let base_url = std::env::var("CLUELESS_HOSTED_URL").ok();
     let access_token = std::env::var("CLUELESS_HOSTED_CONTROL_TOKEN").ok();
     let (Some(base_url), Some(access_token)) = (base_url, access_token) else {
         return Ok(None);
     };
-    let base_url = normalize_origin(&base_url)?;
+    checked(&base_url, access_token).map(Some)
+}
+
+fn checked(base_url: &str, access_token: String) -> Result<Connection, String> {
+    let base_url = normalize_origin(base_url)?;
     validate_token(&access_token)?;
-    Ok(Some(Connection {
+    Ok(Connection {
         base_url,
         access_token,
-    }))
+    })
+}
+
+async fn saved_connection() -> Result<Option<Connection>, String> {
+    let Some(raw) = read_credential(SERVICE_ACCOUNT).await? else {
+        return Ok(None);
+    };
+    let saved: Connection =
+        serde_json::from_str(&raw).map_err(|_| "The saved meeting service settings are invalid")?;
+    checked(&saved.base_url, saved.access_token).map(Some)
+}
+
+/// Settings saved in Keychain win over the environment.
+async fn connection() -> Result<Option<Connection>, String> {
+    match saved_connection().await? {
+        Some(connection) => Ok(Some(connection)),
+        None => environment_connection(),
+    }
 }
 
 fn normalize_origin(input: &str) -> Result<String, String> {
@@ -97,8 +123,10 @@ fn validate_token(token: &str) -> Result<(), String> {
 
 impl Hosted {
     async fn new() -> Result<Self, String> {
-        let connection =
-            connection()?.ok_or("Joining meetings by link isn't set up on this Mac")?;
+        Self::with(connection().await?.ok_or(NOT_SET_UP)?)
+    }
+
+    fn with(connection: Connection) -> Result<Self, String> {
         let http = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -136,6 +164,91 @@ impl Hosted {
             .json()
             .await
             .map_err(|_| "The meeting service returned an unexpected reply".into())
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceSource {
+    Saved,
+    Environment,
+    Missing,
+}
+
+#[derive(Serialize)]
+pub struct ServiceStatus {
+    source: ServiceSource,
+    address: Option<String>,
+}
+
+#[tauri::command]
+pub async fn meeting_service_status() -> Result<ServiceStatus, String> {
+    if let Some(saved) = saved_connection().await? {
+        return Ok(ServiceStatus {
+            source: ServiceSource::Saved,
+            address: Some(saved.base_url),
+        });
+    }
+    Ok(match environment_connection() {
+        Ok(Some(found)) => ServiceStatus {
+            source: ServiceSource::Environment,
+            address: Some(found.base_url),
+        },
+        _ => ServiceStatus {
+            source: ServiceSource::Missing,
+            address: None,
+        },
+    })
+}
+
+/// Checks the address and token against the service, then saves them in
+/// Keychain. A blank token keeps the one already saved.
+#[tauri::command]
+pub async fn save_meeting_service(
+    address: String,
+    token: Option<String>,
+) -> Result<ServiceStatus, String> {
+    let token = match token.map(|token| token.trim().to_owned()) {
+        Some(token) if !token.is_empty() => token,
+        _ => saved_connection()
+            .await?
+            .map(|saved| saved.access_token)
+            .ok_or("Enter the meeting service token")?,
+    };
+    let hosted = Hosted::with(checked(&address, token)?)?;
+    verify(&hosted).await?;
+    let base_url = hosted.connection.base_url.clone();
+    let saved = serde_json::to_string(&hosted.connection)
+        .map_err(|_| "Couldn't save the meeting service settings")?;
+    write_credential(SERVICE_ACCOUNT, saved).await?;
+    Ok(ServiceStatus {
+        source: ServiceSource::Saved,
+        address: Some(base_url),
+    })
+}
+
+#[tauri::command]
+pub async fn remove_meeting_service() -> Result<ServiceStatus, String> {
+    remove_credential(SERVICE_ACCOUNT).await?;
+    meeting_service_status().await
+}
+
+/// An unknown capture returns 404 to an accepted token and 401 otherwise.
+async fn verify(hosted: &Hosted) -> Result<(), String> {
+    let response = hosted
+        .http
+        .get(format!(
+            "{}/captures/connection-check/turns",
+            hosted.connection.base_url
+        ))
+        .bearer_auth(&hosted.connection.access_token)
+        .send()
+        .await
+        .map_err(|_| "Couldn't reach the meeting service at that address")?;
+    match response.status().as_u16() {
+        404 => Ok(()),
+        401 | 403 => Err("The meeting service didn't accept that token".into()),
+        status => Err(format!("The meeting service returned HTTP {status}")),
     }
 }
 

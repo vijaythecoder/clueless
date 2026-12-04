@@ -30,7 +30,9 @@ Set `CLUELESS_MICROPHONE_ONLY=1` in the app process environment to capture only 
 
 ## Joining a meeting by link
 
-Paste a meeting link on Home and Clueless joins the meeting through the separate [Laravel Rust hosted service](../hosted/README.md), so every line comes with the speaker's name. The service address and control token come from `CLUELESS_HOSTED_URL` and `CLUELESS_HOSTED_CONTROL_TOKEN` in the app's environment at run time. They're never compiled into a build: the token controls the service's bot account, so anyone who could pull it out of a downloaded app could run bots and read transcripts on that account. Without them, the app says joining by link isn't available. The hosted service needs Postgres, provider credentials, and a public HTTPS webhook.
+Paste a meeting link on Home and Clueless joins the meeting through the separate [Laravel Rust hosted service](../hosted/README.md), so every line comes with the speaker's name. Enter the service address and control token in **Settings › Connections**. Clueless checks them against the service and saves them in macOS Keychain. `CLUELESS_HOSTED_URL` and `CLUELESS_HOSTED_CONTROL_TOKEN` in the app's environment still work when nothing is saved. Neither is ever compiled into a build: the token controls the service's bot account, so anyone who could pull it out of a downloaded app could run bots and read transcripts on that account. Without them, Clueless asks you to set up joining by link in Settings.
+
+You can run the service on the same Mac and leave its control routes on `127.0.0.1`. Only its `/webhooks/recall` route needs to be public, for example through a Cloudflare tunnel. Set `HOSTED_APP_URL` to the local address, `HOSTED_RECALL_WEBHOOK_URL` to the public one, and have the tunnel send the local address as the `Host` header, because the service only answers requests for its own address. The hosted service needs Postgres, provider credentials, and a public HTTPS webhook.
 
 ## Development checks
 
