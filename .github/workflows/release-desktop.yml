@@ -1,0 +1,147 @@
+name: Release desktop app
+
+# Builds the Tauri app in desktop/, signs it with the Developer ID
+# certificate, notarizes it, and uploads it to a draft GitHub release.
+# Push a tag such as v2.0.0 (matching tauri.conf.json) to run it, then review
+# and publish the draft. Publishing makes latest.json live for auto-update.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-desktop
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the app version
+        id: version
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} doesn't match tauri.conf.json version $version" >&2
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop/backend -> target
+            desktop/src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Import the signing certificate
+        env:
+          CERTIFICATE: ${{ secrets.NATIVEPHP_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.NATIVEPHP_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -hex 24)
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+          identity=$(security find-identity -v -p codesigning "$keychain" | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')
+          if [ -z "$identity" ]; then
+            echo "No Developer ID Application identity in the certificate" >&2
+            exit 1
+          fi
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - name: Build, sign and notarize
+        env:
+          APPLE_ID: ${{ secrets.NATIVEPHP_APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.NATIVEPHP_APPLE_ID_PASS }}
+          APPLE_TEAM_ID: ${{ secrets.NATIVEPHP_APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "Set the TAURI_SIGNING_PRIVATE_KEY secret so the release can auto-update" >&2
+            exit 1
+          fi
+          ./build-local.sh --release
+
+      - name: Verify the signature and notarization
+        run: |
+          app=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name '*.app' | head -1)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+          xcrun stapler validate "$app"
+
+      - name: Collect release files
+        id: files
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bundle=src-tauri/target/release/bundle
+          out="$RUNNER_TEMP/release"
+          mkdir -p "$out"
+          cp "$(find "$bundle/dmg" -name '*.dmg' | head -1)" "$out/Clueless_${VERSION}_aarch64.dmg"
+          cp "$(find "$bundle/macos" -name '*.app.tar.gz' | head -1)" "$out/Clueless_${VERSION}_aarch64.app.tar.gz"
+          signature=$(cat "$(find "$bundle/macos" -name '*.app.tar.gz.sig' | head -1)")
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/Clueless_${VERSION}_aarch64.app.tar.gz"
+          node -e '
+            const [version, signature, url, out] = process.argv.slice(1);
+            const manifest = {
+              version,
+              notes: `Clueless ${version}`,
+              pub_date: new Date().toISOString(),
+              platforms: { "darwin-aarch64": { signature, url } },
+            };
+            require("fs").writeFileSync(`${out}/latest.json`, JSON.stringify(manifest, null, 2));
+          ' "$VERSION" "$signature" "$url" "$out"
+          echo "dir=$out" >> "$GITHUB_OUTPUT"
+
+      - name: Upload to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          DIR: ${{ steps.files.outputs.dir }}
+        run: |
+          tag="v$VERSION"
+          # Installed apps trust a published release's update files, so only a
+          # draft may be created or refreshed here. Bump the version to release again.
+          draft=$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || echo missing)
+          case "$draft" in
+            missing)
+              gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Clueless $VERSION" \
+                --notes "Download the .dmg, open it and drag Clueless to Applications. Requires macOS 15 or later on Apple silicon." ;;
+            true) ;;
+            *)
+              echo "Release $tag is already published. Bump the version in tauri.conf.json to release again." >&2
+              exit 1 ;;
+          esac
+          gh release upload "$tag" "$DIR"/* --clobber
+
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true

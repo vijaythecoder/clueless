@@ -1,0 +1,7 @@
+/dist/
+/node_modules/
+/backend/target/
+/src-tauri/target/
+/src-tauri/binaries/
+/src-tauri/gen/
+/.env
