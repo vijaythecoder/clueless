@@ -4,8 +4,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
 import TodoList from '../components/TodoList.vue';
 import { defaultMeetingName, getMeetingName } from '../meetingName';
-import type { ActiveCall, Conversation, Playbook, Route, Todo } from '../types';
-import { callTitle, day, duration, message } from '../util';
+import type { ActiveCall, Brief, Conversation, Playbook, Route, Todo } from '../types';
+import { callTitle, day, debounce, duration, message } from '../util';
 
 const props = defineProps<{ active: ActiveCall | null }>();
 const emit = defineEmits<{ started: [call: Conversation]; resume: []; open: [route: Route] }>();
@@ -17,6 +17,11 @@ const meetingUrl = ref('');
 const meetingName = getMeetingName();
 const playbooks = ref<Playbook[]>([]);
 const playbookId = ref('');
+const briefs = ref<Brief[]>([]);
+const briefId = ref<number | null>(null);
+// A brief picked because the pasted link matched it, not by hand.
+const matched = ref(false);
+const showBrief = ref(false);
 const calls = ref<Conversation[]>([]);
 const todos = ref<Todo[]>([]);
 const starting = ref(false);
@@ -39,12 +44,60 @@ const validMeeting = computed(() => {
         return false;
     }
 });
-const canStart = computed(
-    () =>
-        !starting.value &&
-        !!playbookId.value &&
-        (mode.value === 'mac' || validMeeting.value),
-);
+const brief = computed(() => briefs.value.find((item) => item.id === briefId.value) ?? null);
+const canStart = computed(() => !starting.value && (!!brief.value || !!playbookId.value) && (mode.value === 'mac' || validMeeting.value));
+
+function briefMeta(item: Brief) {
+    return [item.starts_at ? day(item.starts_at) : '', item.meeting_type].filter(Boolean).join(' · ');
+}
+
+function people(item: Brief) {
+    return item.people.map((person) => (person.role ? `${person.name} (${person.role})` : person.name)).join(', ');
+}
+
+function choose(item: Brief | null) {
+    briefId.value = item?.id ?? null;
+    matched.value = false;
+    showBrief.value = false;
+    if (item?.meeting_url) {
+        mode.value = 'link';
+        meetingUrl.value = item.meeting_url;
+    }
+}
+
+// Pasting a link picks the brief prepared for it, unless one was picked by hand.
+const matchLink = debounce(async (url: string) => {
+    if (briefId.value !== null && !matched.value) return;
+    try {
+        const found = await invoke<{ brief: Brief | null }>('match_brief', { meetingUrl: url });
+        if (briefId.value !== null && !matched.value) return;
+        if (found.brief && !briefs.value.some((item) => item.id === found.brief?.id)) {
+            briefs.value = [...briefs.value, found.brief];
+        }
+        briefId.value = found.brief?.id ?? null;
+        matched.value = !!found.brief;
+    } catch {
+        // Matching is a convenience; the call can start without it.
+    }
+}, 300);
+
+watch(meetingUrl, (url) => {
+    if (validMeeting.value) matchLink(url.trim());
+    else if (matched.value) {
+        briefId.value = null;
+        matched.value = false;
+    }
+});
+
+async function removeBrief(item: Brief) {
+    try {
+        await invoke('delete_brief', { id: item.id });
+        briefs.value = briefs.value.filter((other) => other.id !== item.id);
+        choose(null);
+    } catch (cause) {
+        error.value = message(cause);
+    }
+}
 
 watch(playbookId, (id) => {
     try {
@@ -67,8 +120,10 @@ async function load() {
         invoke<{ playbooks: Playbook[] }>('playbooks', { request: { action: 'list' } }),
         invoke<Conversation[]>('list_conversations'),
         invoke<{ todos: Todo[] }>('todos', { request: { action: 'list' } }),
+        invoke<{ briefs: Brief[] }>('list_briefs'),
     ]);
-    const [list, history, todoList] = results;
+    const [list, history, todoList, prepared] = results;
+    if (prepared.status === 'fulfilled') briefs.value = prepared.value.briefs;
     if (list.status === 'fulfilled') {
         playbooks.value = list.value.playbooks;
         let saved = '';
@@ -95,11 +150,15 @@ async function start() {
     try {
         const call =
             mode.value === 'mac'
-                ? await invoke<Conversation>('start_call', { playbookId: playbookId.value })
+                ? await invoke<Conversation>('start_call', {
+                      playbookId: playbookId.value || null,
+                      briefId: briefId.value,
+                  })
                 : await invoke<Conversation>('start_meeting_call', {
                       meetingUrl: meetingUrl.value.trim(),
                       botName: meetingName || null,
-                      playbookId: playbookId.value,
+                      playbookId: playbookId.value || null,
+                      briefId: briefId.value,
                   });
         emit('started', call);
     } catch (cause) {
@@ -131,9 +190,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
                 <h1 class="h1 title">A call is in progress</h1>
             </div>
             <div class="go">
-                <button type="button" class="primary lg" @click="emit('resume')">
-                    Back to the call <span class="k">⌘↵</span>
-                </button>
+                <button type="button" class="primary lg" @click="emit('resume')">Back to the call <span class="k">⌘↵</span></button>
             </div>
         </section>
 
@@ -167,13 +224,73 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
                 />
                 <p class="joins">
                     Joins as “{{ meetingName || defaultMeetingName }}”
-                    <button type="button" class="text sm" @click="emit('open', { name: 'settings', section: 'general' })">
-                        Change
-                    </button>
+                    <button type="button" class="text sm" @click="emit('open', { name: 'settings', section: 'general' })">Change</button>
                 </p>
             </div>
 
-            <div class="field">
+            <fieldset v-if="briefs.length" class="modes">
+                <legend class="label quiet">Prepared meeting</legend>
+                <label v-for="item in briefs" :key="item.id" class="check">
+                    <input type="radio" name="brief" :checked="briefId === item.id" @change="choose(item)" />
+                    <span
+                        >{{ item.title }} <span class="muted">— {{ briefMeta(item) }}</span></span
+                    >
+                </label>
+                <label class="check">
+                    <input type="radio" name="brief" :checked="briefId === null" @change="choose(null)" />
+                    <span>None <span class="muted">— use a playbook</span></span>
+                </label>
+            </fieldset>
+
+            <div v-if="brief" class="brief" aria-label="Meeting brief">
+                <p class="kind">
+                    {{ brief.meeting_type }}
+                    <span v-if="matched" class="quiet">· matched to this link</span>
+                </p>
+                <p class="goal">{{ brief.goal }}</p>
+                <p v-if="brief.people.length" class="with">With {{ people(brief) }}</p>
+                <div v-if="showBrief" class="detail">
+                    <p v-if="brief.outcome"><span class="label quiet">A good outcome</span>{{ brief.outcome }}</p>
+                    <template
+                        v-for="[name, items] in [
+                            ['Ask', brief.questions],
+                            ['Cover', brief.topics],
+                            ['Close', brief.close],
+                            ['Be careful', brief.cautions],
+                        ] as [string, string[]][]"
+                        :key="name"
+                    >
+                        <div v-if="items.length">
+                            <span class="label quiet">{{ name }}</span>
+                            <ul>
+                                <li v-for="item in items" :key="item">{{ item }}</li>
+                            </ul>
+                        </div>
+                    </template>
+                    <div v-if="brief.people.some((person) => person.notes)">
+                        <span class="label quiet">People</span>
+                        <ul>
+                            <template v-for="person in brief.people" :key="person.name">
+                                <li v-if="person.notes">
+                                    <strong>{{ person.name }}</strong>
+                                    <template v-if="person.company"> · {{ person.company }}</template
+                                    >: {{ person.notes }}
+                                </li>
+                            </template>
+                        </ul>
+                    </div>
+                    <p v-if="brief.background" class="background"><span class="label quiet">Background</span>{{ brief.background }}</p>
+                    <p v-if="brief.sources.length" class="hint">From {{ brief.sources.join(' · ') }}</p>
+                </div>
+                <div class="actions">
+                    <button type="button" class="text sm flush-left" @click="showBrief = !showBrief">
+                        {{ showBrief ? 'Hide the brief' : 'Show the brief' }}
+                    </button>
+                    <button type="button" class="text sm danger" @click="removeBrief(brief)">Delete</button>
+                </div>
+            </div>
+
+            <div v-else class="field">
                 <label for="playbook" class="label quiet">Playbook</label>
                 <select id="playbook" v-model="playbookId" class="input select">
                     <option v-if="!playbooks.length" value="" disabled>No playbooks yet</option>
@@ -181,6 +298,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
                         {{ playbook.name }}
                     </option>
                 </select>
+                <p v-if="!briefs.length" class="hint">
+                    For a meeting that needs more than a playbook, ask Claude to prepare it.
+                    <button type="button" class="text sm" @click="emit('open', { name: 'settings', section: 'connections' })">How</button>
+                </p>
             </div>
 
             <div class="go">
@@ -192,22 +313,14 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
             </div>
 
             <p v-if="error" class="err">{{ error }}</p>
-       </section>
+        </section>
 
         <section aria-label="Recent calls">
             <div class="headrow">
                 <h2 class="h2 tight">Recent</h2>
-                <button type="button" class="text sm flush-right" @click="emit('open', { name: 'calls' })">
-                    All calls
-                </button>
+                <button type="button" class="text sm flush-right" @click="emit('open', { name: 'calls' })">All calls</button>
             </div>
-            <button
-                v-for="call in recent"
-                :key="call.id"
-                type="button"
-                class="row"
-                @click="emit('open', { name: 'call', id: call.id })"
-            >
+            <button v-for="call in recent" :key="call.id" type="button" class="row" @click="emit('open', { name: 'call', id: call.id })">
                 <span>
                     <span class="title">{{ callTitle(call) }}</span>
                     <span v-if="call.who" class="who">{{ call.who }}</span>
@@ -272,6 +385,53 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
     gap: 2px;
     font-size: 13px;
     color: var(--t2);
+}
+.brief {
+    max-width: 560px;
+    padding: 16px 18px 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--sheet);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 14px;
+}
+.brief p {
+    margin: 0;
+}
+.brief .kind {
+    font-size: 13px;
+    color: var(--t2);
+}
+.brief .goal {
+    font-size: 15px;
+}
+.brief .with {
+    color: var(--t2);
+}
+.brief .detail {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 10px;
+}
+.brief .detail .label {
+    margin-bottom: 4px;
+}
+.brief ul {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.brief .background {
+    white-space: pre-wrap;
+}
+.brief .actions {
+    display: flex;
+    justify-content: space-between;
 }
 .go {
     display: flex;

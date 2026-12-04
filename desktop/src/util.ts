@@ -59,6 +59,7 @@ export function day(value: string | null | undefined): string {
     let label: string;
     if (days === 0) label = 'Today';
     else if (days === 1) label = 'Yesterday';
+    else if (days === -1) label = 'Tomorrow';
     else if (days > 1 && days < 7) label = date.toLocaleDateString(undefined, { weekday: 'short' });
     else
         label = date.toLocaleDateString(undefined, {

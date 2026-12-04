@@ -1,5 +1,7 @@
+mod briefs;
 mod coach;
 mod history;
+mod mcp;
 mod participants;
 mod sales_tools;
 mod store;
@@ -66,21 +68,28 @@ fn main() -> ExitCode {
         eprintln!("The desktop backend only serves on 127.0.0.1");
         return ExitCode::FAILURE;
     }
+    // Claude starts `mcp` itself, so it finds the app's database without the app.
+    let mcp = env::args().nth(1).as_deref() == Some("mcp");
     let Some(database_path) = env::var_os("DESKTOP_DB_PATH")
         .map(PathBuf::from)
+        .or_else(|| mcp.then(app_database).flatten())
         .filter(|path| path.is_absolute() && path.file_name().is_some())
     else {
         eprintln!("DESKTOP_DB_PATH must be an absolute SQLite file path");
         return ExitCode::FAILURE;
     };
-    let Some(token) = env::var("DESKTOP_API_TOKEN")
+    let token = env::var("DESKTOP_API_TOKEN")
         .ok()
-        .filter(|token| valid_token(token))
-    else {
-        eprintln!("DESKTOP_API_TOKEN must be a URL-safe token of 32–512 characters");
-        return ExitCode::FAILURE;
+        .filter(|token| valid_token(token));
+    let credentials = match token {
+        Some(token) => Arc::new(token_digest(&token)),
+        // The MCP server serves no HTTP routes. No token hashes to all zeros.
+        None if mcp => Arc::new([0; 32]),
+        None => {
+            eprintln!("DESKTOP_API_TOKEN must be a URL-safe token of 32–512 characters");
+            return ExitCode::FAILURE;
+        }
     };
-    let credentials = Arc::new(token_digest(&token));
     let parent_pipe = serving && env::var("DESKTOP_PARENT_PIPE").as_deref() == Ok("1");
     let data_path = database_path
         .parent()
@@ -138,6 +147,9 @@ fn main() -> ExitCode {
                 .insert("sqlite".into(), ConnectionConfig::sqlite(database));
         })
         .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_commands(|commands, _| {
+            commands.add::<mcp::ServeMcp>();
+        })
         .booted(move |_| async move {
             if serving {
                 let db = store::connection()?;
@@ -175,6 +187,10 @@ fn main() -> ExitCode {
                 route.post("/sales-tools", move |request: Request| {
                     sales_tools::handle(request, sales_credentials.clone())
                 });
+                let brief_credentials = credentials.clone();
+                route.post("/briefs", move |request: Request| {
+                    briefs::handle(request, brief_credentials.clone())
+                });
                 let template_credentials = credentials.clone();
                 route.post("/templates", move |request: Request| {
                     templates::handle(request, template_credentials.clone())
@@ -204,6 +220,12 @@ fn main() -> ExitCode {
         })
         .create()
         .run()
+}
+
+/// Where the Clueless app keeps its database: the app's data folder on macOS.
+fn app_database() -> Option<PathBuf> {
+    let home = env::var_os("HOME").map(PathBuf::from)?;
+    Some(home.join("Library/Application Support/com.clueless.app/transcripts.sqlite"))
 }
 
 fn serve_binding() -> (bool, bool) {

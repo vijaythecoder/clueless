@@ -335,10 +335,15 @@ pub async fn start_meeting_call(
     meeting_url: String,
     bot_name: Option<String>,
     playbook_id: Option<String>,
+    brief_id: Option<i64>,
 ) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     ensure_idle(active.as_ref())?;
     let url = meeting_link(&meeting_url)?;
+    let brief_id = match brief_id {
+        Some(id) => Some(id),
+        None => crate::briefs::matching(&state.backend.api, url.as_str()).await,
+    };
     let bot_name = self::bot_name(bot_name.as_deref())?;
     let hosted = Hosted::new().await?;
     let remote: RemoteCapture = hosted
@@ -365,7 +370,10 @@ pub async fn start_meeting_call(
             linked.id,
             remote.id,
             linked.created_at.clone(),
-            playbook_id,
+            crate::live::Guide {
+                playbook_id,
+                brief_id,
+            },
         )
         .await,
     );
@@ -398,7 +406,10 @@ pub async fn resume_meeting_call(
             linked.id,
             link.remote_id,
             linked.created_at.clone(),
-            playbook_id,
+            crate::live::Guide {
+                playbook_id,
+                brief_id: None,
+            },
         )
         .await,
     );
@@ -430,10 +441,10 @@ async fn spawn(
     id: i64,
     remote_id: String,
     started_at: String,
-    playbook_id: Option<String>,
+    guide: crate::live::Guide,
 ) -> Call {
     let (stop, stopped) = oneshot::channel();
-    let updates = crate::live::start(&app, &api, id, started_at, playbook_id).await;
+    let updates = crate::live::start(&app, &api, id, started_at, guide).await;
     let task = tokio::spawn(async move {
         let result = stream(&app, &api, &hosted, id, &remote_id, stopped, updates).await;
         if let Err(err) = &result {

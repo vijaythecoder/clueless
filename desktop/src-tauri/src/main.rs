@@ -1,4 +1,5 @@
 mod backend;
+mod briefs;
 mod calls;
 mod history;
 mod live;
@@ -108,6 +109,7 @@ async fn start_call(
     app: AppHandle,
     state: State<'_, Desktop>,
     playbook_id: Option<String>,
+    brief_id: Option<i64>,
 ) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     if active.as_ref().is_some_and(|call| !call.task.is_finished()) {
@@ -122,8 +124,17 @@ async fn start_call(
     let (stop, stopped) = oneshot::channel();
     let api = state.backend.api.clone();
     let id = conversation.id;
-    let coach_updates =
-        live::start(&app, &api, id, conversation.created_at.clone(), playbook_id).await;
+    let coach_updates = live::start(
+        &app,
+        &api,
+        id,
+        conversation.created_at.clone(),
+        live::Guide {
+            playbook_id,
+            brief_id,
+        },
+    )
+    .await;
     let task = tokio::spawn(async move {
         let config = Capture {
             app,
@@ -335,6 +346,10 @@ fn main() {
             participants::assign_salesperson,
             sales_tools::connections,
             calls::playbooks,
+            briefs::list_briefs,
+            briefs::match_brief,
+            briefs::delete_brief,
+            briefs::mcp_server_path,
             calls::knowledge,
             calls::save_knowledge,
             calls::todos,
