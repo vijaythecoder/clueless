@@ -184,6 +184,10 @@ fn main() -> ExitCode {
                 route.post("/captures", move |request: Request| {
                     captures::start(request, start_settings.clone())
                 });
+                let connection_settings = settings.clone();
+                route.get("/connection", move |request: Request| {
+                    captures::connection(request, connection_settings.clone())
+                });
                 let stop_settings = settings.clone();
                 route.post(
                     "/captures/{id}/stop",

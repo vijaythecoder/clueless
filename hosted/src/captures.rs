@@ -382,6 +382,20 @@ pub(crate) async fn stop(
     Ok(([(crate::CACHE_CONTROL, "no-store")], Json(current)))
 }
 
+/// Answers only when joining by link is set up and the token is right, so the
+/// app can check an address and token before saving them.
+pub(crate) async fn connection(
+    request: Request,
+    settings: Arc<Settings>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let control = settings.control.as_ref().ok_or(StatusCode::NOT_FOUND)?;
+    control.authorize(&request)?;
+    Ok((
+        [(crate::CACHE_CONTROL, "no-store")],
+        Json(json!({ "service": "clueless-meeting-bot" })),
+    ))
+}
+
 pub(crate) async fn turns(
     id: String,
     cursor: Cursor,

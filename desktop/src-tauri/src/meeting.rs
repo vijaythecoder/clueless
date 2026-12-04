@@ -21,6 +21,8 @@ use crate::{
 
 const SERVICE_ACCOUNT: &str = "meeting-service";
 const NOT_SET_UP: &str = "Set up joining by link in Settings › Connections";
+const INVALID_SAVED: &str =
+    "The saved meeting service settings can't be used. Remove them in Settings › Connections";
 
 #[derive(Deserialize, Serialize)]
 struct Connection {
@@ -78,19 +80,24 @@ fn checked(base_url: &str, access_token: String) -> Result<Connection, String> {
     })
 }
 
-async fn saved_connection() -> Result<Option<Connection>, String> {
+/// `None` when nothing is saved. The inner error means the saved entry can't be
+/// used, which Settings shows so it can be removed.
+async fn saved_connection() -> Result<Option<Result<Connection, String>>, String> {
     let Some(raw) = read_credential(SERVICE_ACCOUNT).await? else {
         return Ok(None);
     };
-    let saved: Connection =
-        serde_json::from_str(&raw).map_err(|_| "The saved meeting service settings are invalid")?;
-    checked(&saved.base_url, saved.access_token).map(Some)
+    Ok(Some(
+        serde_json::from_str::<Connection>(&raw)
+            .map_err(|_| INVALID_SAVED.to_owned())
+            .and_then(|saved| checked(&saved.base_url, saved.access_token))
+            .map_err(|_| INVALID_SAVED.to_owned()),
+    ))
 }
 
 /// Settings saved in Keychain win over the environment.
 async fn connection() -> Result<Option<Connection>, String> {
     match saved_connection().await? {
-        Some(connection) => Ok(Some(connection)),
+        Some(saved) => saved.map(Some),
         None => environment_connection(),
     }
 }
@@ -171,6 +178,7 @@ impl Hosted {
 #[serde(rename_all = "snake_case")]
 pub enum ServiceSource {
     Saved,
+    Invalid,
     Environment,
     Missing,
 }
@@ -183,11 +191,20 @@ pub struct ServiceStatus {
 
 #[tauri::command]
 pub async fn meeting_service_status() -> Result<ServiceStatus, String> {
-    if let Some(saved) = saved_connection().await? {
-        return Ok(ServiceStatus {
-            source: ServiceSource::Saved,
-            address: Some(saved.base_url),
-        });
+    match saved_connection().await? {
+        Some(Ok(saved)) => {
+            return Ok(ServiceStatus {
+                source: ServiceSource::Saved,
+                address: Some(saved.base_url),
+            });
+        }
+        Some(Err(_)) => {
+            return Ok(ServiceStatus {
+                source: ServiceSource::Invalid,
+                address: None,
+            });
+        }
+        None => {}
     }
     Ok(match environment_connection() {
         Ok(Some(found)) => ServiceStatus {
@@ -212,6 +229,7 @@ pub async fn save_meeting_service(
         Some(token) if !token.is_empty() => token,
         _ => saved_connection()
             .await?
+            .and_then(Result::ok)
             .map(|saved| saved.access_token)
             .ok_or("Enter the meeting service token")?,
     };
@@ -233,21 +251,30 @@ pub async fn remove_meeting_service() -> Result<ServiceStatus, String> {
     meeting_service_status().await
 }
 
-/// An unknown capture returns 404 to an accepted token and 401 otherwise.
+#[derive(Deserialize)]
+struct ConnectionCheck {
+    service: String,
+}
+
+/// Only a meeting service that is set up for joining by link and accepts the
+/// token answers `/connection` with its name.
 async fn verify(hosted: &Hosted) -> Result<(), String> {
+    const NOT_A_SERVICE: &str =
+        "That address isn't a meeting service that's set up for joining by link";
     let response = hosted
         .http
-        .get(format!(
-            "{}/captures/connection-check/turns",
-            hosted.connection.base_url
-        ))
+        .get(format!("{}/connection", hosted.connection.base_url))
         .bearer_auth(&hosted.connection.access_token)
         .send()
         .await
         .map_err(|_| "Couldn't reach the meeting service at that address")?;
     match response.status().as_u16() {
-        404 => Ok(()),
+        200 => match response.json::<ConnectionCheck>().await {
+            Ok(check) if check.service == "clueless-meeting-bot" => Ok(()),
+            _ => Err(NOT_A_SERVICE.into()),
+        },
         401 | 403 => Err("The meeting service didn't accept that token".into()),
+        404 => Err(NOT_A_SERVICE.into()),
         status => Err(format!("The meeting service returned HTTP {status}")),
     }
 }

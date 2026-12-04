@@ -211,7 +211,7 @@ async function remove() {
 
 // Joining meetings by link
 interface ServiceStatus {
-    source: 'saved' | 'environment' | 'missing';
+    source: 'saved' | 'invalid' | 'environment' | 'missing';
     address: string | null;
 }
 const service = ref<ServiceStatus | null>(null);
@@ -331,9 +331,11 @@ onUnmounted(() => {
                     {{
                         service?.source === 'saved'
                             ? 'Saved on this Mac.'
-                            : service?.source === 'environment'
-                              ? 'Set by this Mac’s environment. Save it here to keep it in Keychain.'
-                              : 'Not set up yet.'
+                            : service?.source === 'invalid'
+                              ? 'The saved settings can’t be used. Remove them, or save new ones.'
+                              : service?.source === 'environment'
+                                ? 'Set by this Mac’s environment. Save it here to keep it in Keychain.'
+                                : 'Not set up yet.'
                     }}
                 </p>
             </div>
@@ -362,7 +364,13 @@ onUnmounted(() => {
                     {{ serviceBusy ? 'Checking…' : 'Save' }}
                 </button>
                 <span v-if="serviceSaved" class="hint">Connected</span>
-                <button v-if="service?.source === 'saved'" type="button" class="text remove" :disabled="serviceBusy" @click="removeService">
+                <button
+                    v-if="service?.source === 'saved' || service?.source === 'invalid'"
+                    type="button"
+                    class="text remove"
+                    :disabled="serviceBusy"
+                    @click="removeService"
+                >
                     Remove
                 </button>
             </div>
