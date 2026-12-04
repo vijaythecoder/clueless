@@ -161,8 +161,9 @@ def main():
             assert [item['text'] for item in request(port, 'todos', token, data={'action': 'list'})[1]['todos']] == ['Create a quote']
             request(port, 'todos', token, data=todos)
             assert len(request(port, 'todos', token, data={'action': 'list', 'conversation_id': conversation['id']})[1]['todos']) == 3
-            assert request(port, 'settings', token, data={'action': 'get'}) == (200, {'context': ''})
-            assert request(port, 'settings', token, data={'action': 'save', 'context': 'We sell Clueless.'}) == (200, {'context': 'We sell Clueless.'})
+            assert request(port, 'settings', token, data={'action': 'get'}) == (200, {'context': '', 'screen_share_visible': False})
+            assert request(port, 'settings', token, data={'action': 'save', 'context': 'We sell Clueless.'}) == (200, {'context': 'We sell Clueless.', 'screen_share_visible': False})
+            assert request(port, 'settings', token, data={'action': 'screen_share', 'visible': True}) == (200, {'context': 'We sell Clueless.', 'screen_share_visible': True})
             assert request(port, 'conversations', token) == (200, [finished, conversation])
             assert all(turn['created_at'].endswith('Z') for turn in request(port, path, token)[1])
             turn, system = request(port, path, token)[1]

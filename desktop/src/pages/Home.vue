@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
 import TodoList from '../components/TodoList.vue';
@@ -181,11 +182,21 @@ function onKey(event: KeyboardEvent) {
     }
 }
 
-onMounted(() => {
+const shareVisible = ref(false);
+let stopShareUpdates: UnlistenFn | undefined;
+
+onMounted(async () => {
     void load();
     window.addEventListener('keydown', onKey);
+    shareVisible.value = (await invoke<{ visible: boolean }>('screen_share')).visible;
+    stopShareUpdates = await listen<{ visible: boolean }>('screen-share', (event) => {
+        shareVisible.value = event.payload.visible;
+    });
 });
-onUnmounted(() => window.removeEventListener('keydown', onKey));
+onUnmounted(() => {
+    window.removeEventListener('keydown', onKey);
+    stopShareUpdates?.();
+});
 </script>
 
 <template>
@@ -315,7 +326,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
                     {{ starting ? 'Starting…' : mode === 'link' ? 'Join and listen' : 'Start listening' }}
                     <span class="k">⌘↵</span>
                 </button>
-                <span class="note">Hidden from screen share</span>
+                <span class="note">{{ shareVisible ? 'Shown in screen share' : 'Hidden from screen share' }}</span>
             </div>
 
             <p v-if="error" class="err">{{ error }}</p>

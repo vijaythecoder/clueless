@@ -355,32 +355,63 @@ async fn list_todos(
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum SettingsAction {
     Get,
-    Save { context: String },
+    Save {
+        context: String,
+    },
+    /// Whether Clueless windows show up when the user shares their screen.
+    ScreenShare {
+        visible: bool,
+    },
 }
 
 async fn settings(request: Request, token: Arc<[u8; 32]>) -> ApiResult<Value> {
     authorize(&request, &token)?;
     let action: SettingsAction = request_json(&request)?;
     let db = store::connection().map_err(database_error)?;
-    if let SettingsAction::Save { context } = action {
-        if context.len() > MAX_CONTEXT_BYTES {
-            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    let change = match action {
+        SettingsAction::Get => None,
+        SettingsAction::Save { context } => {
+            if context.len() > MAX_CONTEXT_BYTES {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            Some(("context", context))
         }
+        SettingsAction::ScreenShare { visible } => Some((
+            "screen_share_visible",
+            if visible { "1" } else { "0" }.to_owned(),
+        )),
+    };
+    if let Some((key, value)) = change {
         db.query(
-            "INSERT INTO desktop_settings (key, value) VALUES ('context', ?)
+            "INSERT INTO desktop_settings (key, value) VALUES (?, ?)
              ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         )
-        .bind(context)
+        .bind(key)
+        .bind(value)
         .statement()
         .await
         .map_err(database_error)?;
     }
-    let context = db
-        .query("SELECT value FROM desktop_settings WHERE key = 'context'")
-        .select_one()
+    let value = |key: &'static str| {
+        let db = &db;
+        async move {
+            db.query("SELECT value FROM desktop_settings WHERE key = ?")
+                .bind(key)
+                .select_one()
+                .await
+                .map(|row| {
+                    row.map(|row| row.get::<String, _>("value"))
+                        .unwrap_or_default()
+                })
+        }
+    };
+    let context = value("context").await.map_err(database_error)?;
+    let visible = value("screen_share_visible")
         .await
         .map_err(database_error)?
-        .map(|row| row.get::<String, _>("value"))
-        .unwrap_or_default();
-    reply(StatusCode::OK, json!({"context": context}))
+        == "1";
+    reply(
+        StatusCode::OK,
+        json!({"context": context, "screen_share_visible": visible}),
+    )
 }

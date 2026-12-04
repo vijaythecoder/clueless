@@ -6,6 +6,7 @@ mod live;
 mod meeting;
 mod participants;
 mod sales_tools;
+mod screen;
 mod settings;
 mod transcribe;
 mod update;
@@ -155,7 +156,8 @@ async fn start_call(
     Ok(conversation)
 }
 
-/// The floating mini window: always on top and hidden from screen sharing.
+/// The floating mini window: always on top, and hidden from screen sharing unless
+/// the user chose to show Clueless.
 #[tauri::command]
 async fn toggle_mini(app: AppHandle) -> Result<serde_json::Value, String> {
     if let Some(window) = app.get_webview_window("mini") {
@@ -170,7 +172,7 @@ async fn toggle_mini(app: AppHandle) -> Result<serde_json::Value, String> {
         .min_inner_size(320.0, 300.0)
         .always_on_top(true)
         .visible_on_all_workspaces(true)
-        .content_protected(true)
+        .content_protected(screen::protected())
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         .build()
@@ -333,6 +335,7 @@ fn main() {
             });
             app.manage(update::Ready::default());
             update::spawn(app.handle());
+            screen::restore(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -350,6 +353,8 @@ fn main() {
             briefs::match_brief,
             briefs::delete_brief,
             briefs::mcp_server_path,
+            screen::screen_share,
+            screen::set_screen_share,
             calls::knowledge,
             calls::save_knowledge,
             calls::todos,

@@ -89,11 +89,25 @@ async function removeKey() {
     }
 }
 
+// Privacy — screen share
+const shareVisible = ref(false);
+const shareError = ref('');
+
+async function setShare(visible: boolean) {
+    shareError.value = '';
+    try {
+        shareVisible.value = (await invoke<{ visible: boolean }>('set_screen_share', { visible })).visible;
+    } catch (cause) {
+        shareError.value = message(cause);
+    }
+}
+
 // Appearance
 const appearance = ref<Appearance>(getAppearance());
 watch(appearance, (value) => void setAppearance(value).catch(() => {}));
 
 onMounted(async () => {
+    shareVisible.value = (await invoke<{ visible: boolean }>('screen_share')).visible;
     try {
         keySource.value = (await invoke<{ source: KeySource }>('openai_key_status')).source;
     } catch (cause) {
@@ -138,7 +152,10 @@ onMounted(async () => {
             </section>
             <section aria-label="Import">
                 <h2 class="h2 tight">Bring over your old calls</h2>
-                <p class="sub">Imports calls, transcripts and templates from Clueless 1 on this Mac. Templates become playbooks. Running it again skips what’s already here.</p>
+                <p class="sub">
+                    Imports calls, transcripts and templates from Clueless 1 on this Mac. Templates become playbooks. Running it again skips what’s
+                    already here.
+                </p>
                 <div class="actions">
                     <button type="button" class="primary" :disabled="importing" @click="importHistory">
                         {{ importing ? 'Importing…' : 'Import from Clueless 1' }}
@@ -176,9 +193,7 @@ onMounted(async () => {
                     <button type="button" class="primary" :disabled="keyBusy || key.trim().length < 20" @click="saveKey">
                         {{ keyBusy ? 'Checking…' : 'Save key' }}
                     </button>
-                    <button v-if="keySource === 'keychain'" type="button" class="text" :disabled="keyBusy" @click="removeKey">
-                        Remove key
-                    </button>
+                    <button v-if="keySource === 'keychain'" type="button" class="text" :disabled="keyBusy" @click="removeKey">Remove key</button>
                 </div>
                 <p v-if="keyNote" class="hint">{{ keyNote }}</p>
                 <p v-if="keyError" class="err">{{ keyError }}</p>
@@ -197,8 +212,30 @@ onMounted(async () => {
                 <div class="kv"><span>Transcripts</span><span>Stored on this Mac in a local SQLite database.</span></div>
                 <div class="kv"><span>Notes and reviews</span><span>Stored on this Mac with the call.</span></div>
                 <div class="kv"><span>Keys and tokens</span><span>Kept in your macOS Keychain.</span></div>
-                <div class="kv"><span>Screen share</span><span>Clueless windows are hidden from screen sharing.</span></div>
-                <div class="kv last"><span>Connections</span><span>Read-only tools run during calls. Tools that make changes only run after a call, when you confirm them.</span></div>
+                <div class="kv">
+                    <span>Screen share</span>
+                    <span class="share">
+                        <span>
+                            {{
+                                shareVisible
+                                    ? 'Clueless shows when you share your screen.'
+                                    : 'Clueless windows are hidden from screen sharing, so only you see your coaching.'
+                            }}
+                        </span>
+                        <input
+                            type="checkbox"
+                            class="switch"
+                            :checked="shareVisible"
+                            aria-label="Show Clueless when I share my screen"
+                            @change="setShare(($event.target as HTMLInputElement).checked)"
+                        />
+                    </span>
+                </div>
+                <p v-if="shareError" class="err">{{ shareError }}</p>
+                <div class="kv last">
+                    <span>Connections</span
+                    ><span>Read-only tools run during calls. Tools that make changes only run after a call, when you confirm them.</span>
+                </div>
             </section>
         </main>
 
@@ -218,6 +255,12 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.share {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    justify-content: space-between;
+}
 .settings-nav {
     flex-basis: 180px;
     display: flex;
