@@ -45,6 +45,8 @@ The smoke test simulates Recall traffic for the preassigned bot and uses no prov
 
 ### Optional meeting bot control
 
+To run the bot service on your own Mac for the Clueless app, follow [Run your own meeting bot](SELF_HOSTING.md).
+
 You can omit the preassigned meeting and its viewer tokens when only using dynamic control. The Recall signing secret is required in either mode. Configure the bot-status webhook in the Recall dashboard to use the same signed callback as the live transcript webhook for prompt updates when the bot leaves or fails. Status polling uses the provider API as a fallback.
 
 - `GET /connection` returns `{"service":"clueless-meeting-bot"}` when joining by link is set up and the token is right. The app calls it before saving the address and token.
