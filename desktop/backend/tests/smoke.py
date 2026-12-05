@@ -161,11 +161,67 @@ def main():
             assert [item['text'] for item in request(port, 'todos', token, data={'action': 'list'})[1]['todos']] == ['Create a quote']
             request(port, 'todos', token, data=todos)
             assert len(request(port, 'todos', token, data={'action': 'list', 'conversation_id': conversation['id']})[1]['todos']) == 3
-            assert request(port, 'settings', token, data={'action': 'get'}) == (200, {'context': ''})
-            assert request(port, 'settings', token, data={'action': 'save', 'context': 'We sell Clueless.'}) == (200, {'context': 'We sell Clueless.'})
+            assert request(port, 'settings', token, data={'action': 'get'}) == (200, {'context': '', 'screen_share_visible': False})
+            assert request(port, 'settings', token, data={'action': 'save', 'context': 'We sell Clueless.'}) == (200, {'context': 'We sell Clueless.', 'screen_share_visible': False})
+            assert request(port, 'settings', token, data={'action': 'screen_share', 'visible': True}) == (200, {'context': 'We sell Clueless.', 'screen_share_visible': True})
             assert request(port, 'conversations', token) == (200, [finished, conversation])
             assert all(turn['created_at'].endswith('Z') for turn in request(port, path, token)[1])
             turn, system = request(port, path, token)[1]
+
+            # Meeting briefs: Claude saves them over MCP while the app is running.
+            mcp_env = {key: value for key, value in env.items() if key != 'DESKTOP_API_TOKEN'}
+            messages = [
+                {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {
+                    'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'smoke', 'version': '1'}}},
+                {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
+                {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'save_meeting_brief', 'arguments': {
+                    'title': 'Northwind renewal', 'meeting_type': 'Renewal', 'goal': 'Agree terms',
+                    'starts_at': '2030-01-02T10:00:00-08:00', 'meeting_url': 'https://us02web.zoom.us/j/123?pwd=x',
+                    'questions': ['Who signs?'], 'people': [{'name': 'Maya Chen', 'role': 'COO', 'side': 'them'}]}}},
+                {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'save_meeting_brief', 'arguments': {
+                    'title': 'x', 'meeting_type': 'y', 'goal': ''}}},
+                {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {'name': 'list_calls', 'arguments': {}}},
+            ]
+            served = subprocess.run(
+                [binary, 'mcp'], env=mcp_env, cwd=scratch, capture_output=True, text=True, timeout=10,
+                input=''.join(json.dumps(message) + '\n' for message in messages),
+            )
+            replies = [json.loads(line) for line in served.stdout.splitlines()]
+            assert [reply['id'] for reply in replies] == [1, 2, 3, 4], served.stdout
+            assert replies[0]['result']['serverInfo']['name'] == 'clueless'
+            saved = json.loads(replies[1]['result']['content'][0]['text'])
+            assert saved['status'] == 'created' and saved['brief']['starts_at'] == '2030-01-02T18:00:00Z'
+            assert replies[2]['result']['isError'] and replies[2]['result']['content'][0]['text'] == 'goal is required'
+            listed_calls = json.loads(replies[3]['result']['content'][0]['text'])['calls']
+            assert [call['id'] for call in listed_calls] == [conversation['id']]
+            brief = saved['brief']['id']
+            found = request(port, 'briefs', token, data={'action': 'match', 'meeting_url': 'https://zoom.us/j/123'})
+            assert found[0] == 200 and found[1]['brief']['id'] == brief
+            assert request(port, 'briefs', token, data={'action': 'list', 'upcoming': True})[1]['briefs'][0]['id'] == brief
+            status, linked = request(port, 'briefs', token, data={'action': 'link', 'id': brief, 'conversation_id': finished['id']})
+            assert status == 200 and linked['conversation_id'] == finished['id']
+            assert request(port, 'briefs', token, data={'action': 'link', 'id': brief, 'conversation_id': conversation['id']})[0] == 409
+            assert request(port, 'briefs', token, data={'action': 'match', 'meeting_url': 'https://zoom.us/j/123'}) == (200, {'brief': None})
+            owned = request(port, 'briefs', token, data={'action': 'for_conversation', 'conversation_id': finished['id']})
+            assert owned[1]['brief']['id'] == brief
+            # Saving without an id updates only the unused brief with the same link and start time.
+            def save_brief(starts_at=None, url='https://zoom.us/j/456'):
+                fields = {'title': 'Room', 'meeting_type': 'Check-in', 'goal': 'Catch up', 'meeting_url': url}
+                if starts_at:
+                    fields['starts_at'] = starts_at
+                status, saved = request(port, 'briefs', token, data={'action': 'save', 'brief': fields})
+                assert status == 200, status
+                return saved['id']
+            timed = save_brief('2030-01-03T10:00:00Z')
+            undated = save_brief()
+            assert undated != timed, 'an undated save must not overwrite a timed brief'
+            assert save_brief('2030-01-03T10:00:00Z') == timed
+            assert save_brief() == undated
+            # A link match skips briefs for meetings that started more than 12 hours ago.
+            save_brief('2020-01-01T10:00:00Z', 'https://zoom.us/j/789')
+            assert request(port, 'briefs', token, data={'action': 'match', 'meeting_url': 'https://zoom.us/j/789'}) == (200, {'brief': None})
+            finished['title'] = 'Northwind renewal'
+            assert request(port, 'conversations', token) == (200, [finished, conversation])
 
             competing = subprocess.run(
                 [*serve[:-1], '0'], env=env, cwd=scratch, stdin=subprocess.DEVNULL,
