@@ -37,11 +37,12 @@ esac
 [ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
 [ -x /usr/local/bin/brew ] && eval "$(/usr/local/bin/brew shellenv)"
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
-if ! command -v pg_isready >/dev/null && command -v brew >/dev/null; then
-    for dir in $(ls -d "$(brew --prefix)"/opt/postgresql@*/bin 2>/dev/null | sort -V -r); do
-        PATH="$dir:$PATH"
-        break
-    done
+# Homebrew keeps versioned Postgres off PATH. Add the newest one unless all three tools
+# this script uses are already there.
+postgres_tools() { command -v pg_isready >/dev/null && command -v psql >/dev/null && command -v createdb >/dev/null; }
+if ! postgres_tools && command -v brew >/dev/null; then
+    newest=$(ls -d "$(brew --prefix)"/opt/postgresql@*/bin 2>/dev/null | sort -t @ -k 2 -n -r | head -n 1)
+    [ -z "$newest" ] || PATH="$newest:$PATH"
 fi
 
 # --- What this Mac needs ---------------------------------------------------------------
@@ -73,7 +74,7 @@ check "macOS" "$([ "$(uname)" = Darwin ] && echo yes || echo no)" "the meeting b
 check "Xcode Command Line Tools" "$(xcode-select -p >/dev/null 2>&1 && echo yes || echo no)" "xcode-select --install"
 check "Homebrew" "$(has brew)" "install it from https://brew.sh"
 check "Rust 1.99 or newer" "$rust_ok" "install from https://rustup.rs, or run: rustup update stable"
-check "Postgres" "$(has pg_isready)" "brew install postgresql@18"
+check "Postgres" "$(postgres_tools && echo yes || echo no)" "brew install postgresql@18"
 check "Postgres running" "$postgres_up" "brew services start postgresql@18"
 check "cloudflared" "$(has cloudflared)" "brew install cloudflared"
 
@@ -103,7 +104,7 @@ saved() { # key -> value from an existing env file
 ask() { # prompt, pattern, error -> answer
     local answer
     while true; do
-        read -r -p "$1: " answer
+        read -r -p "$1: " answer || fail "no answer given."
         if [[ "$answer" =~ $2 ]]; then
             printf '%s' "$answer"
             return
@@ -114,7 +115,7 @@ ask() { # prompt, pattern, error -> answer
 ask_secret() { # prompt, pattern, error -> answer, not shown while typed
     local answer
     while true; do
-        read -r -s -p "$1: " answer
+        read -r -s -p "$1: " answer || fail "no answer given."
         printf '\n' >&2
         if [[ "$answer" =~ $2 ]]; then
             printf '%s' "$answer"
@@ -292,8 +293,9 @@ else
   cloudflared tunnel delete $TUNNEL_NAME
 and run this again."
     cloudflared tunnel route dns "$TUNNEL_NAME" "$host" ||
-        fail "couldn't point $host at the tunnel. If Cloudflare already has a DNS record for
-$host, remove it or use another hostname, then run this again."
+        fail "couldn't point $host at the tunnel. This happens when $host already points at
+something else in Cloudflare. Use another hostname, or remove that record if nothing else
+uses it, then run this again."
 
     cat >"$TUNNEL_CONFIG" <<EOF
 # Forwards only Recall's webhooks to the Clueless meeting bot. Written by hosted/install.sh.
