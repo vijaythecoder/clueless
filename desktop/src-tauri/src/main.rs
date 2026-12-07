@@ -1,10 +1,12 @@
 mod backend;
+mod briefs;
 mod calls;
 mod history;
 mod live;
 mod meeting;
 mod participants;
 mod sales_tools;
+mod screen;
 mod settings;
 mod transcribe;
 mod update;
@@ -108,6 +110,7 @@ async fn start_call(
     app: AppHandle,
     state: State<'_, Desktop>,
     playbook_id: Option<String>,
+    brief_id: Option<i64>,
 ) -> Result<Conversation, String> {
     let mut active = state.call.lock().await;
     if active.as_ref().is_some_and(|call| !call.task.is_finished()) {
@@ -122,8 +125,17 @@ async fn start_call(
     let (stop, stopped) = oneshot::channel();
     let api = state.backend.api.clone();
     let id = conversation.id;
-    let coach_updates =
-        live::start(&app, &api, id, conversation.created_at.clone(), playbook_id).await;
+    let coach_updates = live::start(
+        &app,
+        &api,
+        id,
+        conversation.created_at.clone(),
+        live::Guide {
+            playbook_id,
+            brief_id,
+        },
+    )
+    .await;
     let task = tokio::spawn(async move {
         let config = Capture {
             app,
@@ -144,7 +156,8 @@ async fn start_call(
     Ok(conversation)
 }
 
-/// The floating mini window: always on top and hidden from screen sharing.
+/// The floating mini window: always on top, and hidden from screen sharing unless
+/// the user chose to show Clueless.
 #[tauri::command]
 async fn toggle_mini(app: AppHandle) -> Result<serde_json::Value, String> {
     if let Some(window) = app.get_webview_window("mini") {
@@ -159,7 +172,7 @@ async fn toggle_mini(app: AppHandle) -> Result<serde_json::Value, String> {
         .min_inner_size(320.0, 300.0)
         .always_on_top(true)
         .visible_on_all_workspaces(true)
-        .content_protected(true)
+        .content_protected(screen::protected())
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         .build()
@@ -322,6 +335,7 @@ fn main() {
             });
             app.manage(update::Ready::default());
             update::spawn(app.handle());
+            screen::restore(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -335,6 +349,12 @@ fn main() {
             participants::assign_salesperson,
             sales_tools::connections,
             calls::playbooks,
+            briefs::list_briefs,
+            briefs::match_brief,
+            briefs::delete_brief,
+            briefs::mcp_server_path,
+            screen::screen_share,
+            screen::set_screen_share,
             calls::knowledge,
             calls::save_knowledge,
             calls::todos,

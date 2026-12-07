@@ -21,6 +21,34 @@ export interface Turn {
     created_at: string;
 }
 
+export interface BriefPerson {
+    name: string;
+    role?: string;
+    company?: string;
+    notes?: string;
+    side?: 'us' | 'them';
+}
+
+/** What Clueless should know about one meeting, prepared by Claude before it starts. */
+export interface Brief {
+    id: number;
+    title: string;
+    starts_at: string | null;
+    meeting_url: string | null;
+    meeting_type: string;
+    goal: string;
+    outcome: string | null;
+    people: BriefPerson[];
+    background: string | null;
+    questions: string[];
+    topics: string[];
+    close: string[];
+    cautions: string[];
+    sources: string[];
+    conversation_id: number | null;
+    updated_at: string | null;
+}
+
 export interface Playbook {
     id?: string;
     name: string;

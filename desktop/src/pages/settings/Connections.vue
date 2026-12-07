@@ -259,7 +259,26 @@ async function removeService() {
     }
 }
 
+// Preparing meetings with Claude: Claude starts the Clueless MCP server itself.
+const mcpPath = ref('');
+const copied = ref('');
+const claudeCode = computed(() => `claude mcp add --scope user clueless -- "${mcpPath.value}" mcp`);
+const claudeDesktop = computed(() => JSON.stringify({ mcpServers: { clueless: { command: mcpPath.value, args: ['mcp'] } } }, null, 2));
+
+async function copy(which: string, text: string) {
+    try {
+        await navigator.clipboard.writeText(text);
+        copied.value = which;
+        setTimeout(() => (copied.value = copied.value === which ? '' : copied.value), 1600);
+    } catch {
+        copied.value = '';
+    }
+}
+
 onMounted(async () => {
+    invoke<string>('mcp_server_path')
+        .then((path) => (mcpPath.value = path))
+        .catch(() => (mcpPath.value = ''));
     const [knowledge, list, status] = await Promise.allSettled([
         invoke<{ context: string }>('knowledge'),
         invoke<{ configs: Connection[] }>('connections', { request: { action: 'list' } }),
@@ -293,6 +312,34 @@ onUnmounted(() => {
                 {{ contextState === 'saving' ? 'Saving…' : contextState === 'saved' ? 'Saved just now' : contextDirty ? '' : 'Saved' }}
             </div>
             <p v-if="contextError" class="err">{{ contextError }}</p>
+        </section>
+
+        <section aria-label="Preparing meetings with Claude">
+            <h2 class="h2 tight">Preparing meetings with Claude</h2>
+            <p class="sub">
+                Claude can read your calendar, CRM and past calls, then save a brief here before each meeting, so the coach knows what the meeting is
+                for and who is on it. Add Clueless to Claude once, then ask Claude to “prepare my meetings today”.
+            </p>
+            <template v-if="mcpPath">
+                <div class="setup">
+                    <div class="setup-head">
+                        <span class="label quiet">Claude Code: run in Terminal</span>
+                        <button type="button" class="text sm flush-right" @click="copy('code', claudeCode)">
+                            {{ copied === 'code' ? 'Copied' : 'Copy' }}
+                        </button>
+                    </div>
+                    <pre class="snippet">{{ claudeCode }}</pre>
+                </div>
+                <div class="setup">
+                    <div class="setup-head">
+                        <span class="label quiet">Claude desktop app: add to claude_desktop_config.json</span>
+                        <button type="button" class="text sm flush-right" @click="copy('desktop', claudeDesktop)">
+                            {{ copied === 'desktop' ? 'Copied' : 'Copy' }}
+                        </button>
+                    </div>
+                    <pre class="snippet">{{ claudeDesktop }}</pre>
+                </div>
+            </template>
         </section>
 
         <section aria-label="MCP connections">
@@ -483,6 +530,26 @@ onUnmounted(() => {
     display: flex;
     align-items: center;
     gap: 8px;
+}
+.setup {
+    margin-top: 14px;
+}
+.setup-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+}
+.snippet {
+    margin: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--sheet);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: text;
 }
 .empty {
     padding: 16px 0 0;
