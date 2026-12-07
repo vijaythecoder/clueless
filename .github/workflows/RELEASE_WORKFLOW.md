@@ -1,125 +1,70 @@
-# Release Workflow Documentation
+# Releasing Clueless
 
-## Overview
-This GitHub Actions workflow automatically builds and releases macOS versions of Clueless when changes are pushed to the main branch.
+Releases of the desktop app come from `release-desktop.yml`. It builds the Tauri app in `desktop/`, signs it with the Developer ID certificate, notarizes it with Apple, and uploads it to a **draft** GitHub release.
 
-## Workflow Triggers
-- **Automatic**: Pushes to the `main` branch
-- **Ignored**: Changes to markdown files or other GitHub workflows
-- **Manual**: Can be triggered from Actions tab if needed
+The old NativePHP app (`release.yml`) no longer releases on every push to `main`. Run it by hand from the Actions tab only if you need to rebuild a v1 release.
 
-## Build Process
+## Cut a release
 
-### 1. Environment Setup
-- macOS latest runner
-- PHP 8.2 with required extensions
-- Node.js 22 with npm caching
-- Composer dependency caching
+1. Set the new version in `desktop/src-tauri/tauri.conf.json`, for example `2.0.0`.
+2. Commit and push to `main`.
+3. Tag the commit and push the tag. The tag must be `v` followed by that version:
 
-### 2. Build Steps
-1. Install all dependencies (Composer & npm)
-2. Configure Laravel environment
-3. Build frontend assets with Vite
-4. Generate Ziggy routes for JavaScript
-5. Build Swift audio capture executable
-6. Build Electron app with NativePHP
+   ```bash
+   git tag v2.0.0
+   git push origin v2.0.0
+   ```
 
-### 3. Architecture Support
-- **x64**: Intel-based Macs
-- **arm64**: Apple Silicon Macs (M1/M2/M3)
+4. When the workflow finishes, open the draft release, check the notes and the files, then publish it.
 
-## Version Management
-Version is read from `config/nativephp.php`:
-```php
-'version' => env('NATIVEPHP_APP_VERSION', '1.0.0'),
+You can also start the workflow from the Actions tab. It uses the version in `tauri.conf.json`.
+
+## What the release contains
+
+| File | Purpose |
+|---|---|
+| `Clueless_<version>_aarch64.dmg` | What people download and install |
+| `Clueless_<version>_aarch64.app.tar.gz` | The signed update the app downloads |
+| `latest.json` | Tells installed apps which version is newest |
+
+Builds are for Apple silicon on macOS 15 or later. Intel Macs aren't built yet.
+
+## Auto-update
+
+Release builds check `releases/latest/download/latest.json` when they start. If a newer version is published, they download it in the background, check its signature against the public key in `tauri.conf.json`, and show **Restart to update** in the top bar. A draft release isn't visible to apps until you publish it.
+
+The update signing key was generated with:
+
+```bash
+npx @tauri-apps/cli signer generate -w ~/.tauri/clueless-updater.key
 ```
 
-To release a new version:
-1. Update version in `config/nativephp.php`
-2. Commit and push to main
-3. Workflow will create a release with that version
+Keep the private key safe. If it's lost, installed apps can't verify new updates, and users have to download the next version by hand.
 
-## Code Signing & Notarization
+## Required secrets
 
-### Current Status
-- ⚠️ **Not Active**: Requires Apple Developer account
-- Workflow is prepared but will skip signing until credentials are added
+| Secret | What it is |
+|---|---|
+| `NATIVEPHP_CERTIFICATE_BASE64` | Developer ID Application certificate and key, as a base64-encoded `.p12` |
+| `NATIVEPHP_CERTIFICATE_PASSWORD` | Password of that `.p12` |
+| `NATIVEPHP_APPLE_ID` | Apple ID used for notarization |
+| `NATIVEPHP_APPLE_ID_PASS` | App-specific password for that Apple ID |
+| `NATIVEPHP_APPLE_TEAM_ID` | Apple Developer team ID |
+| `TAURI_SIGNING_PRIVATE_KEY` | Contents of `~/.tauri/clueless-updater.key` |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password of that key; leave it empty if the key has none |
 
-### Required GitHub Secrets (When Ready)
-Add these secrets to your repository settings:
+To export the certificate as base64:
 
-1. **NATIVEPHP_APPLE_ID**: Your Apple ID email
-2. **NATIVEPHP_APPLE_ID_PASS**: App-specific password from appleid.apple.com
-3. **NATIVEPHP_APPLE_TEAM_ID**: Your Apple Developer Team ID
-4. **NATIVEPHP_CERTIFICATE_BASE64**: Base64 encoded Developer ID certificate
-5. **NATIVEPHP_CERTIFICATE_PASSWORD**: Certificate password
-
-### How to Export Certificate
 ```bash
-# Export certificate from Keychain
 security export -t identities -f pkcs12 -o cert.p12
-
-# Convert to base64
 base64 -i cert.p12 -o cert.txt
-
-# Copy contents of cert.txt to NATIVEPHP_CERTIFICATE_BASE64 secret
 ```
 
-## Release Creation
+## Build a release locally
 
-### Automatic Process
-1. Builds complete for both architectures
-2. Draft release created with version tag
-3. DMG files uploaded as release assets
-4. Release notes generated
-
-### Manual Steps
-1. Go to [Releases](https://github.com/vijaythecoder/clueless/releases)
-2. Find the draft release
-3. Edit release notes if needed
-4. Click "Publish release"
-
-## Artifacts
-
-### Build Artifacts
-- `Clueless-{version}-x64.dmg`: Intel Mac installer
-- `Clueless-{version}-arm64.dmg`: Apple Silicon installer
-- Artifacts retained for 5 days
-
-### Installation
-Users should:
-1. Download appropriate DMG for their Mac
-2. Open DMG file
-3. Drag Clueless to Applications folder
-4. Launch from Applications
-
-## Troubleshooting
-
-### Build Failures
-1. Check Actions tab for error logs
-2. Common issues:
-   - Missing dependencies
-   - Version conflicts
-   - Build script permissions
-
-### Local Testing
-Test the build process locally:
 ```bash
-# Intel Mac
-php artisan native:build mac --x64
-
-# Apple Silicon Mac
-php artisan native:build mac --arm64
+cd desktop
+APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build-local.sh --release
 ```
 
-### Workflow Modifications
-- Edit `.github/workflows/release.yml`
-- Test changes in a feature branch first
-- Workflow runs are visible in Actions tab
-
-## Future Enhancements
-- [ ] Windows build support
-- [ ] Linux build support
-- [ ] Automatic version bumping
-- [ ] Release changelog generation
-- [ ] Update notifications in app
+Add `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` to notarize, and `TAURI_SIGNING_PRIVATE_KEY` to build the update files. Without `--release`, the script makes an unsigned debug build for development.

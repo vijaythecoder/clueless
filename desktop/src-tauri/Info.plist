@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Clueless transcribes your microphone when you start a call.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Clueless transcribes system audio when you start a call.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Clueless uses this macOS permission to capture call audio.</string>
+</dict>
+</plist>
