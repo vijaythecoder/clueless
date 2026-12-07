@@ -308,12 +308,13 @@ pub async fn review(api: &Api, conversation_id: i64) -> Result<Value, String> {
         _ => None,
     };
     let tools = sales_tools::change_tools(api).await.unwrap_or_default();
-    let brief = linked.map(|brief| crate::briefs::for_coach(&brief));
+    // Parse before for_coach, which drops the id a Brief needs.
     let playbook = playbook.or_else(|| {
-        serde_json::from_value::<crate::briefs::Brief>(brief.clone()?)
+        serde_json::from_value::<crate::briefs::Brief>(linked.clone()?)
             .ok()
             .map(|brief| brief.playbook())
     });
+    let brief = linked.map(|brief| crate::briefs::for_coach(&brief));
     let input = json!({
         "playbook": playbook.as_ref().map(|playbook| json!({"name": playbook.name, "instructions": playbook.prompt})),
         "meeting_brief": brief,

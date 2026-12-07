@@ -150,12 +150,24 @@ pub async fn handle(request: Request, token: Arc<[u8; 32]>) -> ApiResult<Value> 
 
 /// The part of a meeting link that stays the same for one meeting: host and path,
 /// without the passcode or tracking query. Zoom's regional hosts count as one.
+/// Webex and GoTo can name the meeting in the query, so that value is kept.
 pub fn meeting_key(url: &str) -> Option<String> {
     let url = url.trim();
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
     let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    let query = rest[end..]
+        .strip_prefix('?')
+        .map(|query| query.split('#').next().unwrap_or_default())
+        .unwrap_or_default();
+    let param = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, value)| key.eq_ignore_ascii_case(name) && !value.is_empty())
+            .map(|(_, value)| value.to_owned())
+    };
     let (host, path) = match rest[..end].split_once('/') {
         Some((host, path)) => (host, path.trim_end_matches('/')),
         None => (&rest[..end], ""),
@@ -169,11 +181,20 @@ pub fn meeting_key(url: &str) -> Option<String> {
     } else {
         host.trim_start_matches("www.").to_owned()
     };
-    Some(if path.is_empty() {
-        host
+    let under = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    let meeting = if under("webex.com") {
+        param("MTID").map(|id| format!("?MTID={id}"))
+    } else if host == "meet.goto.com" || under("gotomeeting.com") || host == "gotomeet.me" {
+        param("meetingId").map(|id| format!("?meetingId={id}"))
+    } else {
+        None
+    };
+    let key = if path.is_empty() {
+        host.clone()
     } else {
         format!("{host}/{path}")
-    })
+    };
+    Some(format!("{key}{}", meeting.unwrap_or_default()))
 }
 
 fn text(value: &str, field: &str, max: usize) -> Result<String, String> {
@@ -516,6 +537,25 @@ mod tests {
             Some("meet.google.com/abc-defg-hij")
         );
         assert_eq!(meeting_key("not a link"), None);
+    }
+
+    #[test]
+    fn meeting_keys_keep_webex_and_goto_meeting_ids() {
+        let first = meeting_key("https://acme.webex.com/acme/j.php?MTID=m111&pwd=x");
+        let second = meeting_key("https://acme.webex.com/acme/j.php?MTID=m222");
+        assert_eq!(
+            first.as_deref(),
+            Some("acme.webex.com/acme/j.php?MTID=m111")
+        );
+        assert_ne!(first, second);
+        assert_eq!(
+            meeting_key("https://acme.webex.com/meet/pat?launchApp=true").as_deref(),
+            Some("acme.webex.com/meet/pat")
+        );
+        assert_eq!(
+            meeting_key("https://meet.goto.com/join?meetingId=123456789#x").as_deref(),
+            Some("meet.goto.com/join?meetingId=123456789")
+        );
     }
 
     fn minimal() -> Brief {

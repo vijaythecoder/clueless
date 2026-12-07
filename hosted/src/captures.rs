@@ -597,7 +597,16 @@ fn meeting_identity(raw: &str) -> Result<(Url, [u8; 32]), StatusCode> {
         (path.starts_with("/meet/") || path.starts_with("/l/meetup-join/"))
             .then(|| format!("{host}{path}"))
     } else if under("webex.com") {
-        (path.len() > 1).then(|| format!("{host}{path}"))
+        // Scheduled Webex links share one path and name the meeting with MTID.
+        let id = url
+            .query_pairs()
+            .find(|(key, _)| key.eq_ignore_ascii_case("MTID"))
+            .map(|(_, value)| value.into_owned())
+            .filter(|id| !id.is_empty());
+        match id {
+            Some(id) => Some(format!("{host}{path}?MTID={id}")),
+            None => (path.len() > 1).then(|| format!("{host}{path}")),
+        }
     } else if host == "meet.goto.com" || under("gotomeeting.com") || host == "gotomeet.me" {
         let id = url
             .query_pairs()
@@ -618,7 +627,24 @@ fn meeting_identity(raw: &str) -> Result<(Url, [u8; 32]), StatusCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_BOT_NAME, bot_name};
+    use super::{DEFAULT_BOT_NAME, bot_name, meeting_identity};
+
+    #[test]
+    fn webex_meetings_on_one_site_get_their_own_key() {
+        let key = |url: &str| meeting_identity(url).unwrap().1;
+        assert_ne!(
+            key("https://acme.webex.com/acme/j.php?MTID=m111"),
+            key("https://acme.webex.com/acme/j.php?MTID=m222")
+        );
+        assert_eq!(
+            key("https://acme.webex.com/acme/j.php?MTID=m111&pwd=a"),
+            key("https://acme.webex.com/acme/j.php?pwd=b&MTID=m111")
+        );
+        assert_eq!(
+            key("https://acme.webex.com/meet/pat?launchApp=true"),
+            key("https://acme.webex.com/meet/pat")
+        );
+    }
 
     #[test]
     fn bot_name_defaults_when_missing_or_blank() {
